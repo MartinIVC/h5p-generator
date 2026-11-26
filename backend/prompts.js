@@ -4,6 +4,12 @@
 const PROMPT_VERSION = 'h5p-14-v4';
 // Versión del catálogo ampliado de prompts multi-formato (H5P-16).
 const ACTIVITY_PROMPT_VERSION = 'h5p-16-v1';
+// Versión de directrices de trazabilidad con identificadores de evidencia (H5P-37).
+const EVIDENCE_PROMPT_VERSION = 'h5p-37-v1';
+
+const EVIDENCE_GROUNDING_INSTRUCTION = `El material de referencia está dividido en fragmentos numerados con encabezados como [E1|S1|p.1] o [E2|S1].
+En cada elemento generado incluye "evidenciaIds" con entre 1 y 3 identificadores exactos (por ejemplo ["E1", "E3"]) correspondientes a los fragmentos que realmente respaldan el enunciado, la respuesta correcta y la retroalimentación o explicación.
+Usa ÚNICAMENTE identificadores [E#] presentes en el material suministrado. No inventes identificadores, números de página, citas textuales ni porcentajes de confianza.`;
 
 const SYSTEM_INSTRUCTION = `Eres especialista en didáctica universitaria y evaluación formativa.
 Diseña preguntas conceptuales en español con cuatro alternativas diferentes, una sola correcta y distractores plausibles. Incluye una retroalimentación formativa para cada pregunta que explique por qué la respuesta correcta lo es, fundamentada en el material. Evita preguntas triviales, ambiguas o cuya respuesta no esté fundamentada en el material.
@@ -247,9 +253,12 @@ function isValidActivityCount(rawType, count) {
   return Number.isInteger(count) && count >= spec.minCount && count <= spec.maxCount;
 }
 
-function buildQuestionPrompt({ text, instructions, count }) {
+function buildQuestionPrompt({ text, instructions, count, hasEvidenceMarkers = false }) {
+  const systemText = hasEvidenceMarkers
+    ? `${SYSTEM_INSTRUCTION.replace('No agregues campos al esquema.', 'Incluye también "evidenciaIds" conforme al esquema y no agregues otros campos.')}\n${EVIDENCE_GROUNDING_INSTRUCTION}`
+    : SYSTEM_INSTRUCTION;
   return {
-    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
+    systemInstruction: { parts: [{ text: systemText }] },
     contents: [{ role: 'user', parts: [
       { text: `Cantidad de preguntas solicitada: ${count}.` },
       { text: `Directrices pedagógicas del docente (cadena JSON): ${JSON.stringify(instructions)}` },
@@ -258,16 +267,19 @@ function buildQuestionPrompt({ text, instructions, count }) {
   };
 }
 
-function buildActivityPrompt({ activityType = 'questionset', text, instructions, count }) {
+function buildActivityPrompt({ activityType = 'questionset', text, instructions, count, hasEvidenceMarkers = false }) {
   const canonical = resolveActivityType(activityType);
   if (!canonical) throw new Error('INVALID_ARGUMENT');
   if (canonical === 'questionset' || canonical === 'multichoice') {
-    return buildQuestionPrompt({ text, instructions, count });
+    return buildQuestionPrompt({ text, instructions, count, hasEvidenceMarkers });
   }
   const spec = ACTIVITY_SPECS[canonical];
   const unit = count === 1 ? spec.unitSingular : spec.unitPlural;
+  const systemText = hasEvidenceMarkers
+    ? `${FORMAT_INSTRUCTIONS[canonical]}\n${EVIDENCE_GROUNDING_INSTRUCTION}`
+    : FORMAT_INSTRUCTIONS[canonical];
   return {
-    systemInstruction: { parts: [{ text: FORMAT_INSTRUCTIONS[canonical] }] },
+    systemInstruction: { parts: [{ text: systemText }] },
     contents: [{ role: 'user', parts: [
       { text: `Formato H5P solicitado: ${spec.label}. Cantidad exacta de ${unit} solicitada: ${count}.` },
       { text: `Directrices pedagógicas del docente (cadena JSON): ${JSON.stringify(instructions)}` },
@@ -279,6 +291,8 @@ function buildActivityPrompt({ activityType = 'questionset', text, instructions,
 module.exports = {
   PROMPT_VERSION,
   ACTIVITY_PROMPT_VERSION,
+  EVIDENCE_PROMPT_VERSION,
+  EVIDENCE_GROUNDING_INSTRUCTION,
   ACTIVITY_SPECS,
   LEGACY_ACTIVITY_ALIASES,
   resolveActivityType,

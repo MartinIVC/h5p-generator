@@ -3,6 +3,13 @@
 const { randomUUID } = require('node:crypto');
 const { EDITABLE_TEXT_LIMITS: limits, optionTextKey } = require('../activityValidation');
 const { isValidActivityCount } = require('../prompts');
+const {
+  EVIDENCE_ID_PATTERN,
+  EVIDENCE_STATUSES,
+  MAX_EVIDENCE_PER_ITEM,
+  isValidEvidenceEnvelope,
+  resolveItemEvidence
+} = require('../evidence');
 const { EDITABLE_ACTIVITY_SCHEMA_VERSION, MAX_EDITABLE_TITLE_LENGTH, normalizeEditableTitle } = require('./editableActivity');
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -37,13 +44,24 @@ function isTitle(value) {
   return isText(value, MAX_EDITABLE_TITLE_LENGTH) && !/[\x00-\x1f\x7f]/.test(value);
 }
 
+function isValidEvidenceIdList(value) {
+  if (!Array.isArray(value) || value.length > MAX_EVIDENCE_PER_ITEM) return false;
+  const seen = new Set();
+  for (const id of value) {
+    if (typeof id !== 'string' || !EVIDENCE_ID_PATTERN.test(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
 function assertEditableDraft(activity) {
-  if (!hasKeys(activity, ['schemaVersion', 'activityId', 'activityType', 'title', 'revision', 'reviewedRevision', 'items']) ||
+  if (!hasKeys(activity, ['schemaVersion', 'activityId', 'activityType', 'title', 'revision', 'reviewedRevision', 'items'], ['evidence']) ||
       activity.schemaVersion !== EDITABLE_ACTIVITY_SCHEMA_VERSION || !isId(activity.activityId) ||
       !EDITABLE_TYPES.has(activity.activityType) || !isTitle(activity.title) ||
       !Number.isSafeInteger(activity.revision) || activity.revision < 1 ||
       (activity.reviewedRevision !== null && activity.reviewedRevision !== activity.revision) ||
-      !Array.isArray(activity.items) || !isValidActivityCount(activity.activityType, activity.items.length)) {
+      !Array.isArray(activity.items) || !isValidActivityCount(activity.activityType, activity.items.length) ||
+      (Object.hasOwn(activity, 'evidence') && !isValidEvidenceEnvelope(activity.evidence))) {
     throw editorError('INVALID_EDITABLE');
   }
 
@@ -52,8 +70,10 @@ function assertEditableDraft(activity) {
   const fields = isTrueFalse ? TRUE_FALSE_TEXT_FIELDS : CHOICE_TEXT_FIELDS;
   const required = ['id', ...Object.keys(fields), ...(isTrueFalse ? ['isTrue'] : ['options', 'correctOptionId'])];
   for (const item of activity.items) {
-    if (!hasKeys(item, required, ['reviewed']) || !isId(item.id) || itemIds.has(item.id) ||
+    if (!hasKeys(item, required, ['reviewed', 'evidenceIds', 'evidenceStatus']) || !isId(item.id) || itemIds.has(item.id) ||
         (Object.hasOwn(item, 'reviewed') && typeof item.reviewed !== 'boolean') ||
+        (Object.hasOwn(item, 'evidenceIds') && !isValidEvidenceIdList(item.evidenceIds)) ||
+        (Object.hasOwn(item, 'evidenceStatus') && !EVIDENCE_STATUSES.includes(item.evidenceStatus)) ||
         !Object.entries(fields).every(([field, limit]) => isText(item[field], limit))) {
       throw editorError('INVALID_EDITABLE');
     }
@@ -74,6 +94,26 @@ function assertEditableDraft(activity) {
     }
     if (item.correctOptionId !== null && !optionIds.has(item.correctOptionId)) throw editorError('INVALID_EDITABLE');
   }
+}
+
+function getEvidenceWarnings(activity) {
+  assertEditableDraft(activity);
+  if (!activity.evidence) {
+    return [{ code: 'NO_EVIDENCE_CATALOG' }];
+  }
+  const warnings = [];
+  for (const item of activity.items) {
+    const resolved = resolveItemEvidence(item, activity.evidence);
+    if (resolved.invalidIds.length > 0) {
+      warnings.push({ itemId: item.id, code: 'INVALID_REFERENCE', invalidIds: resolved.invalidIds });
+    }
+    if (resolved.validFragments.length === 0) {
+      warnings.push({ itemId: item.id, code: 'INSUFFICIENT_EVIDENCE' });
+    } else if (resolved.status === 'needs_review') {
+      warnings.push({ itemId: item.id, code: 'NEEDS_REVIEW' });
+    }
+  }
+  return warnings;
 }
 
 function getActivityIssues(activity) {
@@ -108,14 +148,19 @@ function confirmActivityReview(activity) {
   return { ...activity, reviewedRevision: activity.revision };
 }
 
-function newChoiceItem() {
-  return {
+function newChoiceItem(withEvidence) {
+  const item = {
     id: randomUUID(),
     question: '',
     options: Array.from({ length: 4 }, () => ({ id: randomUUID(), text: '' })),
     correctOptionId: null,
     feedback: ''
   };
+  if (withEvidence) {
+    item.evidenceIds = [];
+    item.evidenceStatus = 'insufficient';
+  }
+  return item;
 }
 
 function replaceField(target, field, value) {
@@ -133,7 +178,9 @@ const operationKeys = Object.freeze({
   setOptionText: ['itemId', 'optionId', 'text'],
   setCorrectOption: ['itemId', 'optionId'],
   setTrueFalseAnswer: ['itemId', 'value'],
-  markItemReviewed: ['itemId', 'reviewed']
+  markItemReviewed: ['itemId', 'reviewed'],
+  setItemEvidence: ['itemId', 'evidenceIds'],
+  confirmItemEvidence: ['itemId']
 });
 
 function applyOperation(activity, operation) {
@@ -148,7 +195,7 @@ function applyOperation(activity, operation) {
   }
   if (type === 'addItem') {
     if (activityType !== 'questionset' || !isValidActivityCount(activityType, items.length + 1)) throw editorError('ITEM_COUNT');
-    items.push(newChoiceItem());
+    items.push(newChoiceItem(Boolean(activity.evidence)));
     return true;
   }
 
@@ -174,6 +221,33 @@ function applyOperation(activity, operation) {
     if (typeof operation.reviewed !== 'boolean') throw editorError('INVALID_OPERATION');
     item.reviewed = operation.reviewed;
     return false;
+  }
+  if (type === 'setItemEvidence') {
+    if (!activity.evidence || !isValidEvidenceIdList(operation.evidenceIds)) {
+      throw editorError('INVALID_OPERATION');
+    }
+    const validIds = new Set(activity.evidence.fragments.map(fragment => fragment.id));
+    if (operation.evidenceIds.some(id => !validIds.has(id))) {
+      throw editorError('INVALID_EVIDENCE_REF');
+    }
+    const prevIds = Array.isArray(item.evidenceIds) ? item.evidenceIds : [];
+    const nextIds = [...operation.evidenceIds];
+    const nextStatus = nextIds.length > 0 ? 'linked' : 'insufficient';
+    const idsChanged = prevIds.length !== nextIds.length || prevIds.some((id, idx) => id !== nextIds[idx]);
+    const statusChanged = item.evidenceStatus !== nextStatus;
+    item.evidenceIds = nextIds;
+    item.evidenceStatus = nextStatus;
+    return idsChanged || statusChanged;
+  }
+  if (type === 'confirmItemEvidence') {
+    if (!activity.evidence || !Array.isArray(item.evidenceIds) || item.evidenceIds.length === 0) {
+      throw editorError('INVALID_OPERATION');
+    }
+    const validIds = new Set(activity.evidence.fragments.map(fragment => fragment.id));
+    if (item.evidenceIds.some(id => !validIds.has(id))) {
+      throw editorError('INVALID_EVIDENCE_REF');
+    }
+    return replaceField(item, 'evidenceStatus', 'linked');
   }
 
   const isTrueFalse = activityType === 'truefalse';
@@ -205,7 +279,14 @@ function applyOperation(activity, operation) {
       changed = replaceField(item, 'isTrue', operation.value);
       break;
   }
-  if (changed) delete item.reviewed;
+  if (changed) {
+    delete item.reviewed;
+    if (Array.isArray(item.evidenceIds) && item.evidenceIds.length > 0) {
+      item.evidenceStatus = 'needs_review';
+    } else if (activity.evidence) {
+      item.evidenceStatus = 'insufficient';
+    }
+  }
   return changed;
 }
 
@@ -226,4 +307,4 @@ function applyActivityEdits(activity, operations) {
   return next;
 }
 
-module.exports = { applyActivityEdits, assertEditableDraft, confirmActivityReview, getActivityIssues };
+module.exports = { applyActivityEdits, assertEditableDraft, confirmActivityReview, getActivityIssues, getEvidenceWarnings };

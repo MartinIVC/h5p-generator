@@ -1,6 +1,7 @@
 'use strict';
 
 const { resolveActivityType, isValidActivityCount } = require('./prompts');
+const { EVIDENCE_ID_PATTERN, MAX_EVIDENCE_PER_ITEM } = require('./evidence');
 
 const EDITABLE_TEXT_LIMITS = Object.freeze({ question: 2000, option: 1000, feedback: 2000 });
 
@@ -402,11 +403,59 @@ function validateReviewedActivityItems(activityType, value, count) {
   return checkActivityItems(activityType, value, count, false);
 }
 
+/**
+ * Valida una respuesta del LLM que incluye "evidenciaIds" en cualquiera de los 12 formatos.
+ * Rechaza con INVALID_EVIDENCE si faltan referencias o si algún ID no existe en el contexto enviado.
+ */
+function validateActivityItemsWithEvidence(activityType, value, count, validEvidenceIds, { normalizeOptionPrefixes = true } = {}) {
+  const canonical = resolveActivityType(activityType);
+  if (!canonical) throw invalidResponse('STRUCTURE');
+  if (!isValidActivityCount(canonical, count)) throw invalidResponse('COUNT');
+  const validSet = validEvidenceIds instanceof Set
+    ? validEvidenceIds
+    : new Set(Array.isArray(validEvidenceIds) ? validEvidenceIds : []);
+  if (validSet.size === 0) throw invalidResponse('INVALID_EVIDENCE');
+  if (!Array.isArray(value)) throw invalidResponse('STRUCTURE');
+  if (value.length !== count) throw invalidResponse('COUNT');
+
+  const evidenceByIndex = [];
+  const strippedItems = value.map(raw => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalidResponse('STRUCTURE');
+    if (!Object.hasOwn(raw, 'evidenciaIds') || !Array.isArray(raw.evidenciaIds) ||
+        raw.evidenciaIds.length < 1 || raw.evidenciaIds.length > MAX_EVIDENCE_PER_ITEM) {
+      throw invalidResponse('INVALID_EVIDENCE');
+    }
+    const normalizedIds = [];
+    const seen = new Set();
+    for (const entry of raw.evidenciaIds) {
+      if (typeof entry !== 'string') throw invalidResponse('INVALID_EVIDENCE');
+      const id = entry.trim();
+      if (!EVIDENCE_ID_PATTERN.test(id) || !validSet.has(id)) {
+        throw invalidResponse('INVALID_EVIDENCE');
+      }
+      if (!seen.has(id)) {
+        seen.add(id);
+        normalizedIds.push(id);
+      }
+    }
+    if (normalizedIds.length === 0) throw invalidResponse('INVALID_EVIDENCE');
+    evidenceByIndex.push(normalizedIds);
+
+    const rest = { ...raw };
+    delete rest.evidenciaIds;
+    return rest;
+  });
+
+  const validatedItems = checkActivityItems(canonical, strippedItems, count, normalizeOptionPrefixes);
+  return { items: validatedItems, evidenceByIndex };
+}
+
 module.exports = {
   EDITABLE_TEXT_LIMITS,
   invalidResponse,
   optionTextKey,
   validateQuestions,
   validateActivityItems,
-  validateReviewedActivityItems
+  validateReviewedActivityItems,
+  validateActivityItemsWithEvidence
 };

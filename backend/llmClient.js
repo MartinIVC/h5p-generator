@@ -1,9 +1,11 @@
 'use strict';
 
 const MAX_SOURCE_CHARS = 200000;
+const MAX_EVIDENCE_CONTEXT_CHARS = 225000;
 const { setTimeout: delay } = require('node:timers/promises');
 const { MODELS, CAPACITY_UNAVAILABLE, canSwitchModel, requestGemini } = require('./gemini');
-const { invalidResponse, validateQuestions, validateActivityItems } = require('./activityValidation');
+const { invalidResponse, validateQuestions, validateActivityItems, validateActivityItemsWithEvidence } = require('./activityValidation');
+const { MAX_EVIDENCE_PER_ITEM } = require('./evidence');
 const {
   ACTIVITY_SPECS,
   resolveActivityType,
@@ -29,7 +31,8 @@ const RESPONSE_REASONS = Object.freeze({
   DUPLICATE_ITEMS: 'La respuesta contiene elementos repetidos.',
   BLANK_SYNTAX: 'Los enunciados con espacios deben incluir contexto válido y una respuesta sin caracteres reservados.',
   WORD_FORMAT: 'Cada palabra debe ser un único término alfabético de entre 3 y 18 letras, sin espacios ni signos.',
-  DISCONNECTED_WORDS: 'Las palabras del crucigrama deben compartir letras suficientes para cruzarse en una cuadrícula.'
+  DISCONNECTED_WORDS: 'Las palabras del crucigrama deben compartir letras suficientes para cruzarse en una cuadrícula.',
+  INVALID_EVIDENCE: 'La respuesta incluye identificadores de evidencia vacíos o inexistentes en el material.'
 });
 
 function questionSchema(count) {
@@ -48,17 +51,40 @@ function questionSchema(count) {
   };
 }
 
-function activitySchema(activityType, count) {
+function withEvidenceSchema(schema, withEvidence) {
+  if (!withEvidence) return schema;
+  return {
+    ...schema,
+    items: {
+      ...schema.items,
+      required: [...schema.items.required, 'evidenciaIds'],
+      properties: {
+        ...schema.items.properties,
+        evidenciaIds: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_EVIDENCE_PER_ITEM,
+          items: { type: 'string' },
+          description: 'Lista de 1 a 3 identificadores exactos de fragmentos [E#] presentes en el material que sustentan este elemento.'
+        }
+      }
+    }
+  };
+}
+
+function activitySchema(activityType, count, { withEvidence = false } = {}) {
   const canonical = resolveActivityType(activityType);
   if (!canonical) throw new Error('INVALID_ARGUMENT');
 
+  let baseSchema;
   switch (canonical) {
     case 'questionset':
     case 'multichoice':
-      return questionSchema(count);
+      baseSchema = questionSchema(count);
+      break;
 
     case 'truefalse':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -71,9 +97,10 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     case 'singlechoiceset':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -85,9 +112,10 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     case 'blanks':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -100,9 +128,10 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     case 'dragtext':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -115,9 +144,10 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     case 'summary':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -129,9 +159,10 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     case 'sortparagraphs':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -141,9 +172,10 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     case 'crossword':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -154,9 +186,10 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     case 'findthewords':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -166,9 +199,10 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     case 'accordion':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -179,9 +213,10 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     case 'flashcards':
-      return {
+      baseSchema = {
         type: 'array', minItems: count, maxItems: count,
         items: {
           type: 'object', additionalProperties: false,
@@ -193,13 +228,16 @@ function activitySchema(activityType, count) {
           }
         }
       };
+      break;
 
     default:
       throw new Error('INVALID_ARGUMENT');
   }
+
+  return withEvidenceSchema(baseSchema, withEvidence);
 }
 
-function parseActivityResponse(payload, activityType, count) {
+function parseActivityResponse(payload, activityType, count, validEvidenceIds = null) {
   if (payload?.promptFeedback?.blockReason) throw invalidResponse('BLOCKED');
   const candidate = payload?.candidates?.[0];
   if (candidate?.finishReason === 'MAX_TOKENS') throw invalidResponse('INCOMPLETE');
@@ -211,27 +249,39 @@ function parseActivityResponse(payload, activityType, count) {
   if (raw.length > 200000) throw invalidResponse('TOO_LARGE');
   let parsed;
   try { parsed = JSON.parse(raw); } catch { throw invalidResponse('JSON'); }
+  if (validEvidenceIds) {
+    const validated = validateActivityItemsWithEvidence(activityType, parsed, count, validEvidenceIds);
+    return validated.items.map((item, idx) => ({ ...item, evidenciaIds: validated.evidenceByIndex[idx] }));
+  }
   return validateActivityItems(activityType, parsed, count);
 }
 
-function buildCorrectionInstruction(activityType, reason, count) {
+function buildCorrectionInstruction(activityType, reason, count, withEvidence = false) {
   const detail = RESPONSE_REASONS[reason] || RESPONSE_REASONS.STRUCTURE;
+  const evidenceNote = withEvidence
+    ? ' Incluye en "evidenciaIds" únicamente identificadores [E#] que existan textualmente en los fragmentos suministrados.'
+    : '';
   if (activityType === 'questionset' || activityType === 'multichoice') {
-    return `\nCorrección de formato: ${detail} Genera de nuevo exactamente ${count} preguntas completas y concisas siguiendo el esquema. Verifica opciones distintas y copia exactamente la opción correcta.`;
+    return `\nCorrección de formato: ${detail} Genera de nuevo exactamente ${count} preguntas completas y concisas siguiendo el esquema. Verifica opciones distintas y copia exactamente la opción correcta.${evidenceNote}`;
   }
   const spec = ACTIVITY_SPECS[activityType];
   const unit = count === 1 ? spec.unitSingular : spec.unitPlural;
-  return `\nCorrección de formato: ${detail} Genera de nuevo exactamente ${count} ${unit} completos y concisos siguiendo estrictamente el esquema JSON de ${spec.label}.`;
+  return `\nCorrección de formato: ${detail} Genera de nuevo exactamente ${count} ${unit} completos y concisos siguiendo estrictamente el esquema JSON de ${spec.label}.${evidenceNote}`;
 }
 
 async function generateQuestionsFromChunk(text, apiKey, instructions = '', count = 2, options = {}) {
   const canonicalType = resolveActivityType(options.activityType || 'questionset');
-  if (!canonicalType || !apiKey || typeof text !== 'string' || !text.trim() || text.length > MAX_SOURCE_CHARS ||
+  const validEvidenceIds = options.validEvidenceIds instanceof Set
+    ? options.validEvidenceIds
+    : (Array.isArray(options.validEvidenceIds) && options.validEvidenceIds.length > 0 ? new Set(options.validEvidenceIds) : null);
+  const withEvidence = Boolean(validEvidenceIds && validEvidenceIds.size > 0);
+  const maxTextChars = withEvidence ? MAX_EVIDENCE_CONTEXT_CHARS : MAX_SOURCE_CHARS;
+  if (!canonicalType || !apiKey || typeof text !== 'string' || !text.trim() || text.length > maxTextChars ||
       !isValidActivityCount(canonicalType, count) || typeof instructions !== 'string' || instructions.length > 10000) {
     throw new Error('INVALID_ARGUMENT');
   }
-  const prompt = buildActivityPrompt({ activityType: canonicalType, text, instructions, count });
-  const schema = activitySchema(canonicalType, count);
+  const prompt = buildActivityPrompt({ activityType: canonicalType, text, instructions, count, hasEvidenceMarkers: withEvidence });
+  const schema = activitySchema(canonicalType, count, { withEvidence });
   // Un presupuesto total para solicitudes y esperas; navegar/cerrar cancela todo.
   const signal = AbortSignal.any([options.signal || new AbortController().signal, AbortSignal.timeout(90000)]);
   const wait = options.wait || ((ms, signal) => delay(ms, undefined, { signal }));
@@ -254,7 +304,7 @@ async function generateQuestionsFromChunk(text, apiKey, instructions = '', count
         throw error instanceof SyntaxError ? invalidResponse('JSON') : new Error('NETWORK_ERROR');
       }
       attemptSignal.throwIfAborted();
-      return parseActivityResponse(payload, canonicalType, count);
+      return parseActivityResponse(payload, canonicalType, count, validEvidenceIds);
     } catch (error) {
       if (signal.aborted) throw new Error(signal.reason?.name === 'TimeoutError' ? 'GENERATION_TIMEOUT' : 'GENERATION_CANCELLED');
       const attemptTimedOut = attemptSignal.aborted;
@@ -264,7 +314,7 @@ async function generateQuestionsFromChunk(text, apiKey, instructions = '', count
         correctionsUsed++;
         // Regenera desde la fuente original y un diagnóstico fijo, sin reenviar
         // contenido defectuoso ni adivinar/cambiar respuestas correctas.
-        correction = buildCorrectionInstruction(canonicalType, error.reason, count);
+        correction = buildCorrectionInstruction(canonicalType, error.reason, count, withEvidence);
         continue;
       }
       if ((canSwitchModel(error) || attemptTimedOut) && !lastAttempt && modelIndex + 1 < MODELS.length) {
@@ -293,7 +343,9 @@ module.exports = {
   generateActivityFromChunk,
   validateQuestions,
   validateActivityItems,
+  validateActivityItemsWithEvidence,
   activitySchema,
   MAX_SOURCE_CHARS,
+  MAX_EVIDENCE_CONTEXT_CHARS,
   RESPONSE_REASONS
 };
