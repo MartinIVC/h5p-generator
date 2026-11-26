@@ -115,7 +115,10 @@
       return `
         <section class="editor-evidence-section is-legacy" id="editor-evidence-section" aria-labelledby="editor-evidence-heading">
           <div class="editor-evidence-header">
-            <h4 class="editor-evidence-heading" id="editor-evidence-heading">Evidencia documental</h4>
+            <div class="editor-evidence-title-group">
+              <h4 class="editor-evidence-heading" id="editor-evidence-heading">Fuentes</h4>
+              <span class="editor-evidence-subtitle">Evidencia documental</span>
+            </div>
             <span class="editor-evidence-status-pill" data-evidence-status="no_catalog">Sin mapa de evidencia</span>
           </div>
           <p class="editor-evidence-note">Esta actividad fue creada sin mapa de evidencia documental. Revisa el contenido manualmente contra tus apuntes antes de usarla con estudiantes.</p>
@@ -123,7 +126,7 @@
       `;
     }
 
-    let statusLabel = 'Vinculada · Revisión docente requerida';
+    let statusLabel = 'Vinculada · Revisión docente';
     let statusTone = 'linked';
     let statusMessage = 'La existencia de un identificador no garantiza fidelidad semántica por sí sola: comprueba que el extracto respalde realmente el enunciado, la respuesta correcta y la retroalimentación.';
     if (view.status === 'needs_review') {
@@ -160,21 +163,24 @@
       <section class="editor-evidence-section" id="editor-evidence-section" data-evidence-status="${escapeHtml(statusTone)}" aria-labelledby="editor-evidence-heading">
         <div class="editor-evidence-header">
           <div class="editor-evidence-title-group">
-            <h4 class="editor-evidence-heading" id="editor-evidence-heading">Evidencia documental</h4>
+            <h4 class="editor-evidence-heading" id="editor-evidence-heading">Fuentes</h4>
+            <span class="editor-evidence-subtitle">Evidencia documental</span>
+          </div>
+          <div class="editor-evidence-badges">
             <span class="editor-evidence-status-pill" id="editor-evidence-status-pill" data-evidence-status="${escapeHtml(statusTone)}">${escapeHtml(statusLabel)}</span>
             <span class="editor-evidence-mode-tag">${escapeHtml(view.modeLabel)}</span>
-          </div>
-          <div class="editor-evidence-header-actions">
-            ${confirmBtnHtml}
-            <button type="button" class="btn-secondary btn-sm" id="btn-editor-reassign-evidence" data-action="open-evidence-picker" ${disabledAttr}>
-              ${assignLabel}
-            </button>
           </div>
         </div>
         <p class="editor-evidence-note">${escapeHtml(statusMessage)}</p>
         ${invalidNoticeHtml}
         ${cardsHtml}
         ${truncatedNoticeHtml}
+        <div class="editor-evidence-header-actions">
+          ${confirmBtnHtml}
+          <button type="button" class="btn-secondary btn-sm" id="btn-editor-reassign-evidence" data-action="open-evidence-picker" ${disabledAttr}>
+            ${assignLabel}
+          </button>
+        </div>
       </section>
     `;
   }

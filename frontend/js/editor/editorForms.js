@@ -508,13 +508,15 @@
 
         ${isQuestionSet ? navParts.compactHtml : ''}
 
-        <div class="editor-workspace-body${isQuestionSet ? ' has-sidebar' : ''}">
+        <div class="editor-workspace-body${isQuestionSet ? ' has-sidebar' : ''} has-sources">
           ${isQuestionSet ? navParts.sidebarHtml : ''}
           <div class="editor-form-card" id="editor-form-card">
             ${itemToolbarHtml}
             ${formHtml}
-            <div id="editor-evidence-slot" data-evidence-key="${escapeHtml(evidenceKey)}">${evidenceHtml}</div>
           </div>
+          <aside class="editor-sources-sidebar" id="editor-evidence-slot" data-evidence-key="${escapeHtml(evidenceKey)}" aria-label="Fuentes y evidencia documental">
+            ${evidenceHtml}
+          </aside>
         </div>
 
         <div id="editor-progress-banner" class="generation-progress-banner${state.exportState === 'preparing' ? '' : ' hidden'}" role="status" aria-live="polite" aria-atomic="true" aria-hidden="${state.exportState === 'preparing' ? 'false' : 'true'}">

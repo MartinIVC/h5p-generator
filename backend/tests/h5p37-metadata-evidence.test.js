@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const XLSX = require('xlsx');
+const JSZip = require('jszip');
 const { extractDocumentWithMetadata, extractTextFromBuffer } = require('../chunker');
 const {
   MAX_EXCERPT_CHARS,
@@ -84,6 +85,21 @@ test('H5P-37 CA-1: extractDocumentWithMetadata conserva páginas reales en PDF, 
   assert.equal(xlsxRes.metadata.hasSectionInfo, true);
   assert.deepEqual(xlsxRes.sections.map(s => s.section), ['Hoja: Planificacion', 'Hoja: Rubrica']);
   assert.ok(xlsxRes.sections.every(s => s.page === null));
+
+  // PPTX real de 2 diapositivas -> conserva "Diapositiva 1" y "Diapositiva 2" sin inventar páginas
+  const pptxZip = new JSZip();
+  pptxZip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/><Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>');
+  pptxZip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>');
+  pptxZip.file('ppt/presentation.xml', '<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>');
+  pptxZip.file('ppt/_rels/presentation.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>');
+  pptxZip.file('ppt/slides/slide1.xml', '<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Introduccion a protocolos TCP</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>');
+  pptxZip.file('ppt/slides/slide2.xml', '<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Control de congestion en redes</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>');
+  const pptxBuf = await pptxZip.generateAsync({ type: 'nodebuffer' });
+  const pptxRes = await extractDocumentWithMetadata(pptxBuf, 'redes.pptx');
+  assert.equal(pptxRes.metadata.hasPageInfo, false);
+  assert.equal(pptxRes.metadata.hasSectionInfo, true);
+  assert.deepEqual(pptxRes.sections.map(s => s.section), ['Diapositiva 1', 'Diapositiva 2']);
+  assert.ok(pptxRes.sections.every(s => s.page === null));
 });
 
 test('H5P-37 CA-1/CA-6: buildEvidenceMapFromDocuments y buildEvidenceMapFromChunks soportan múltiples documentos, contexto completo y RAG BM25', async () => {

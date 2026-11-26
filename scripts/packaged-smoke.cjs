@@ -900,6 +900,19 @@ async function run() {
   })()`);
   await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && Boolean(document.getElementById("editor-title-input"))');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  // Verificar layout de 3 columnas [Preguntas | Pregunta | Fuentes] en ventana amplia y modo compacto (< 760 px)
+  window.setSize(1280, 760);
+  await waitFor('document.getElementById("panel-export").getBoundingClientRect().width >= 940');
+  const threeColCheck = await evaluate(`(() => {
+    const sidebar = document.querySelector('.editor-question-sidebar').getBoundingClientRect();
+    const form = document.getElementById('editor-form-card').getBoundingClientRect();
+    const sources = document.getElementById('editor-evidence-slot').getBoundingClientRect();
+    return sidebar.right <= form.left + 2 && form.right <= sources.left + 2 && Math.abs(form.top - sources.top) < 8;
+  })()`);
+  assert.equal(threeColCheck, true, 'El panel Fuentes debe renderizarse en columna lateral derecha en ancho amplio');
+  window.setSize(840, 600);
+  await waitFor('window.innerWidth <= 860');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
   // Verificar modo compacto (< 760 px de panel) y modo amplio (>= 760 px de panel)
   const layoutCheck = await evaluate(`(() => {
     const panel = document.getElementById('panel-export');
