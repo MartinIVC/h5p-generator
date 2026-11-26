@@ -60,7 +60,15 @@ function createDocumentInspection({ WorkerClass = Worker, timeoutMs = TIMEOUT_MS
         return { status: 'error', code, message };
       }
       const documentId = randomUUID();
-      session.documents.set(documentId, { name: request.name, size: request.bytes.byteLength, text: result.text });
+      const sections = Array.isArray(result.sections) ? result.sections : null;
+      const metadata = result.metadata && typeof result.metadata === 'object' ? result.metadata : null;
+      session.documents.set(documentId, {
+        name: request.name,
+        size: request.bytes.byteLength,
+        text: result.text,
+        sections,
+        metadata
+      });
       return { status: 'ok', documentId, name: request.name, size: request.bytes.byteLength };
     } finally {
       await worker.terminate();

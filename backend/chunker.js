@@ -70,18 +70,183 @@ function decodeTextBuffer(dataBuffer) {
     }
 }
 
-async function extractTextFromBuffer(bytes, filename) {
+function sanitizeSectionTitle(value) {
+    if (typeof value !== 'string') return null;
+    const cleaned = value.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return cleaned ? cleaned.slice(0, 160) : null;
+}
+
+function collectOfficeNodeText(node) {
+    if (!node || typeof node !== 'object') return '';
+    const parts = [];
+    if (typeof node.text === 'string' && node.text.trim()) {
+        parts.push(node.text);
+    }
+    if (Array.isArray(node.children) && node.children.length > 0) {
+        const childTexts = node.children.map(collectOfficeNodeText).filter(Boolean);
+        if (childTexts.length > 0) {
+            const joiner = node.type === 'paragraph' || node.type === 'heading' || node.type === 'cell' ? '' : '\n';
+            const joined = childTexts.join(joiner);
+            // Evita duplicar texto cuando el parser puebla tanto node.text como children.
+            if (!parts.length || joined.length > parts[0].length) {
+                parts.length = 0;
+                parts.push(joined);
+            }
+        }
+    }
+    if (Array.isArray(node.notes) && node.notes.length > 0) {
+        const noteTexts = node.notes.map(collectOfficeNodeText).filter(Boolean);
+        if (noteTexts.length > 0) parts.push(noteTexts.join('\n'));
+    }
+    return parts.join('\n');
+}
+
+function extractMarkdownSections(rawText) {
+    const normalized = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const lines = normalized.split('\n');
+    const buckets = [];
+    let currentSection = null;
+    let currentLines = [];
+
+    const flush = () => {
+        const cleaned = cleanText(currentLines.join('\n'));
+        if (cleaned) {
+            buckets.push({ text: cleaned, page: null, section: currentSection });
+        }
+        currentLines = [];
+    };
+
+    for (const line of lines) {
+        const headingMatch = line.match(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/);
+        if (headingMatch) {
+            flush();
+            currentSection = sanitizeSectionTitle(headingMatch[1]);
+        }
+        currentLines.push(line);
+    }
+    flush();
+
+    return buckets;
+}
+
+function extractOfficeSections(officeDoc, ext) {
+    const content = Array.isArray(officeDoc?.content) ? officeDoc.content : [];
+    if (content.length === 0) return [];
+
+    if (ext === '.pptx' || ext === '.odp') {
+        const slides = [];
+        let fallbackIndex = 0;
+        for (const node of content) {
+            if (node?.type !== 'slide') continue;
+            fallbackIndex++;
+            const slideNum = Number.isInteger(node.metadata?.slideNumber) && node.metadata.slideNumber >= 1
+                ? node.metadata.slideNumber
+                : fallbackIndex;
+            const slideText = cleanText(collectOfficeNodeText(node));
+            if (slideText) {
+                slides.push({ text: slideText, page: null, section: `Diapositiva ${slideNum}` });
+            }
+        }
+        return slides;
+    }
+
+    if (ext === '.ods') {
+        const sheets = [];
+        for (const node of content) {
+            if (node?.type !== 'sheet') continue;
+            const sheetName = sanitizeSectionTitle(node.metadata?.sheetName);
+            const sheetText = cleanText(collectOfficeNodeText(node));
+            if (sheetText) {
+                sheets.push({
+                    text: sheetText,
+                    page: null,
+                    section: sheetName ? `Hoja: ${sheetName}` : null
+                });
+            }
+        }
+        return sheets;
+    }
+
+    if (ext === '.odt') {
+        const sections = [];
+        let currentSection = null;
+        let buffer = [];
+        const flush = () => {
+            const text = cleanText(buffer.join('\n\n'));
+            if (text) sections.push({ text, page: null, section: currentSection });
+            buffer = [];
+        };
+        for (const node of content) {
+            const nodeText = cleanText(collectOfficeNodeText(node));
+            if (!nodeText) continue;
+            if (node?.type === 'heading') {
+                flush();
+                currentSection = sanitizeSectionTitle(nodeText);
+            }
+            buffer.push(nodeText);
+        }
+        flush();
+        if (sections.some(sec => sec.section)) return sections;
+    }
+
+    return [];
+}
+
+function finalizeSections(rawSections) {
+    const sections = [];
+    const parts = [];
+    let cursor = 0;
+    for (const entry of rawSections) {
+        const cleaned = cleanText(entry.text);
+        if (!cleaned) continue;
+        if (parts.length > 0) cursor += 2; // separador '\n\n'
+        const startOffset = cursor;
+        const endOffset = startOffset + cleaned.length;
+        parts.push(cleaned);
+        sections.push({
+            text: cleaned,
+            page: Number.isInteger(entry.page) && entry.page >= 1 ? entry.page : null,
+            section: sanitizeSectionTitle(entry.section),
+            startOffset,
+            endOffset
+        });
+        cursor = endOffset;
+    }
+    return {
+        text: parts.join('\n\n'),
+        sections
+    };
+}
+
+/**
+ * Extrae texto completo junto con metadatos estructurales reales del parser
+ * (páginas reales en PDF, hojas en Excel/ODS, diapositivas en PPTX/ODP, encabezados en MD/ODT).
+ * Nunca inventa números de página cuando el parser no los proporciona.
+ * @param {Buffer|Uint8Array} bytes
+ * @param {string} filename
+ * @returns {Promise<{ text: string, sections: Array<{ text: string, page: number|null, section: string|null, startOffset: number, endOffset: number }>, metadata: { extension: string, charCount: number, pageCount: number|null, hasPageInfo: boolean, hasSectionInfo: boolean } }>}
+ */
+async function extractDocumentWithMetadata(bytes, filename) {
     const ext = path.extname(filename).toLowerCase();
     const dataBuffer = Buffer.from(bytes);
-    let rawText = '';
+    let rawSections = [];
+    let pdfTotalPages = null;
 
     // 3. Extracción según extensión de archivo
     switch (ext) {
         // --- Texto plano y Markdown ---
         case '.txt':
-        case '.md':
         case '.csv': {
-            rawText = decodeTextBuffer(dataBuffer);
+            rawSections = [{ text: decodeTextBuffer(dataBuffer), page: null, section: null }];
+            break;
+        }
+
+        case '.md': {
+            const decoded = decodeTextBuffer(dataBuffer);
+            rawSections = extractMarkdownSections(decoded);
+            if (rawSections.length === 0) {
+                rawSections = [{ text: decoded, page: null, section: null }];
+            }
             break;
         }
 
@@ -90,7 +255,18 @@ async function extractTextFromBuffer(bytes, filename) {
             const parser = new PDFParse({ data: dataBuffer });
             try {
                 const pdfData = await parser.getText();
-                rawText = pdfData.text;
+                if (Number.isInteger(pdfData?.total) && pdfData.total >= 1) {
+                    pdfTotalPages = pdfData.total;
+                }
+                if (Array.isArray(pdfData?.pages) && pdfData.pages.length > 0) {
+                    rawSections = pdfData.pages.map(pageEntry => ({
+                        text: typeof pageEntry?.text === 'string' ? pageEntry.text : '',
+                        page: Number.isInteger(pageEntry?.num) && pageEntry.num >= 1 ? pageEntry.num : null,
+                        section: null
+                    }));
+                } else {
+                    rawSections = [{ text: pdfData?.text || '', page: null, section: null }];
+                }
             } finally {
                 await parser.destroy();
             }
@@ -100,7 +276,7 @@ async function extractTextFromBuffer(bytes, filename) {
         // --- Word Moderno (.docx) ---
         case '.docx': {
             const result = await mammoth.extractRawText({ buffer: dataBuffer });
-            rawText = result.value || '';
+            rawSections = [{ text: result.value || '', page: null, section: null }];
             break;
         }
 
@@ -108,7 +284,7 @@ async function extractTextFromBuffer(bytes, filename) {
         case '.doc': {
             const wordExtractor = new WordExtractor();
             const extracted = await wordExtractor.extract(dataBuffer);
-            rawText = extracted.getBody() || '';
+            rawSections = [{ text: extracted.getBody() || '', page: null, section: null }];
             break;
         }
 
@@ -116,15 +292,19 @@ async function extractTextFromBuffer(bytes, filename) {
         case '.xlsx':
         case '.xls': {
             const workbook = XLSX.read(dataBuffer, { type: 'buffer' });
-            const sheetTexts = [];
+            rawSections = [];
             for (const sheetName of workbook.SheetNames) {
                 const sheet = workbook.Sheets[sheetName];
                 const csvData = XLSX.utils.sheet_to_csv(sheet);
                 if (csvData && csvData.trim()) {
-                    sheetTexts.push(`--- Hoja: ${sheetName} ---\n${csvData}`);
+                    const label = sanitizeSectionTitle(sheetName);
+                    rawSections.push({
+                        text: `--- Hoja: ${sheetName} ---\n${csvData}`,
+                        page: null,
+                        section: label ? `Hoja: ${label}` : null
+                    });
                 }
             }
-            rawText = sheetTexts.join('\n\n');
             break;
         }
 
@@ -135,8 +315,13 @@ async function extractTextFromBuffer(bytes, filename) {
         case '.ods':
         case '.rtf': {
             const officeDoc = await parseOffice(dataBuffer, { fileType: ext.slice(1) });
-            const converted = await officeDoc.to('text');
-            rawText = converted && converted.value ? converted.value : '';
+            const structured = extractOfficeSections(officeDoc, ext);
+            if (structured.length > 0) {
+                rawSections = structured;
+            } else {
+                const converted = await officeDoc.to('text');
+                rawSections = [{ text: converted && converted.value ? converted.value : '', page: null, section: null }];
+            }
             break;
         }
 
@@ -146,8 +331,8 @@ async function extractTextFromBuffer(bytes, filename) {
             );
     }
 
-    // 4. Limpieza y normalización de texto
-    const cleaned = cleanText(rawText);
+    // 4. Limpieza, offsets exactos y normalización de secciones
+    const { text: cleaned, sections } = finalizeSections(rawSections);
 
     // 5. Validación de legibilidad mínima (detecta archivos corruptos o imágenes vacías)
     if (cleaned.length < 5) {
@@ -156,7 +341,25 @@ async function extractTextFromBuffer(bytes, filename) {
         );
     }
 
-    return cleaned;
+    const hasPageInfo = sections.some(sec => sec.page !== null);
+    const hasSectionInfo = sections.some(sec => sec.section !== null);
+
+    return {
+        text: cleaned,
+        sections,
+        metadata: {
+            extension: ext.slice(1),
+            charCount: cleaned.length,
+            pageCount: hasPageInfo ? (pdfTotalPages || Math.max(...sections.map(sec => sec.page || 0))) : null,
+            hasPageInfo,
+            hasSectionInfo
+        }
+    };
+}
+
+async function extractTextFromBuffer(bytes, filename) {
+    const result = await extractDocumentWithMetadata(bytes, filename);
+    return result.text;
 }
 
 // ============================================================================
@@ -165,5 +368,6 @@ async function extractTextFromBuffer(bytes, filename) {
 module.exports = {
     extractTextFromFile,
     extractTextFromBuffer,
+    extractDocumentWithMetadata,
     cleanText
 };
