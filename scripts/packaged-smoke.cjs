@@ -58,9 +58,14 @@ global.fetch = async (url, options) => {
   if (networkMode === 'transient' && transientFailures++ < 2) return { ok: false, status: 503 };
   if (networkMode === 'offline') throw new Error('private network error');
   if (networkMode === 'quota') return { ok: false, status: 429 };
-  const schema = JSON.parse(options.body).generationConfig.responseJsonSchema;
+  const parsedBody = JSON.parse(options.body);
+  const schema = parsedBody.generationConfig.responseJsonSchema;
   const count = schema?.minItems || 1;
-  const required = schema?.items?.required || [];
+  const rawRequired = schema?.items?.required || [];
+  const wantsEvidence = rawRequired.includes('evidenciaIds');
+  const required = rawRequired.filter(key => key !== 'evidenciaIds');
+  const promptText = JSON.stringify(parsedBody.contents || '');
+  const hasE2 = promptText.includes('[E2|');
   const effectiveCount = networkMode === 'invalid' && invalidResponses++ === 0 ? count - 1 : count;
   let values;
   if (required.includes('afirmacion') && required.includes('esVerdadera')) {
@@ -127,6 +132,12 @@ global.fetch = async (url, options) => {
       ...questions[0],
       pregunta: `Pregunta ${i + 1}`,
       retroalimentacion: `${questions[0].retroalimentacion} Pregunta ${i + 1}.`
+    }));
+  }
+  if (wantsEvidence) {
+    values = values.map((entry, idx) => ({
+      ...entry,
+      evidenciaIds: [hasE2 && idx % 2 === 1 ? 'E2' : 'E1']
     }));
   }
   return { ok: true, json: async () => ({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(values) }] } }] }) };
@@ -911,12 +922,20 @@ async function run() {
   const editorContrast = await measureContrast([
     ['savePill', '#editor-save-pill'],
     ['titleInput', '#editor-title-input'],
-    ['confirmBtn', '#btn-editor-confirm-prepare']
+    ['confirmBtn', '#btn-editor-confirm-prepare'],
+    ['evidenceExcerpt', '.editor-evidence-excerpt'],
+    ['evidencePill', '#editor-evidence-status-pill']
   ]);
   assert.ok(editorContrast.light.savePill >= 4.5, `Contraste #editor-save-pill (light): ${editorContrast.light.savePill}`);
   assert.ok(editorContrast.dark.savePill >= 4.5, `Contraste #editor-save-pill (dark): ${editorContrast.dark.savePill}`);
   assert.ok(editorContrast.light.titleInput >= 4.5, `Contraste #editor-title-input (light): ${editorContrast.light.titleInput}`);
   assert.ok(editorContrast.dark.titleInput >= 4.5, `Contraste #editor-title-input (dark): ${editorContrast.dark.titleInput}`);
+  assert.ok(editorContrast.light.evidenceExcerpt >= 4.5, `Contraste .editor-evidence-excerpt (light): ${editorContrast.light.evidenceExcerpt}`);
+  assert.ok(editorContrast.dark.evidenceExcerpt >= 4.5, `Contraste .editor-evidence-excerpt (dark): ${editorContrast.dark.evidenceExcerpt}`);
+  assert.ok(editorContrast.light.evidencePill >= 4.5, `Contraste #editor-evidence-status-pill (light): ${editorContrast.light.evidencePill}`);
+  assert.ok(editorContrast.dark.evidencePill >= 4.5, `Contraste #editor-evidence-status-pill (dark): ${editorContrast.dark.evidencePill}`);
+  assert.match(await evaluate('document.getElementById("editor-evidence-section").textContent'), /qs-material\.txt/);
+  assert.match(await evaluate('document.getElementById("editor-evidence-section").textContent'), /Sin numeración de página/);
 
   // Editar Pregunta 1 (enunciado, feedback y seleccionar opción B como correcta), luego pasar a Pregunta 2 y subirla al índice 0
   await evaluate(`(() => {
@@ -964,6 +983,17 @@ async function run() {
   })()`);
   await waitFor('document.getElementById("editor-question")?.value === "Pregunta 1 editada por docente"');
   assert.equal(await evaluate('document.getElementById("editor-feedback").value'), 'Retroalimentación corregida para P1.');
+  // H5P-37: tras recargar (archivo original no cargado), P1 sigue en needs_review con extracto persistido y visor de contexto guardado.
+  assert.equal(await evaluate('document.getElementById("editor-evidence-status-pill")?.dataset.evidenceStatus'), 'needs_review');
+  assert.match(await evaluate('document.getElementById("editor-evidence-section").textContent'), /Archivo original no cargado en esta sesión/);
+  await evaluate('document.querySelector("[data-action=open-evidence-source]").click()');
+  await waitFor('!document.getElementById("preview-modal").classList.contains("hidden") && Boolean(document.querySelector(".preview-context-fragment.is-cited"))');
+  await evaluate('document.getElementById("btn-close-preview").click()');
+  await waitFor('document.getElementById("preview-modal").classList.contains("hidden")');
+  // Confirmar evidencia vigente en P1 -> pasa a linked y permite exportar sin diálogo de advertencia.
+  await evaluate('document.getElementById("btn-editor-confirm-evidence").click()');
+  await waitFor('document.getElementById("editor-evidence-status-pill")?.dataset.evidenceStatus === "linked"');
+  await evaluate('window.editorManager.flush()');
 
   // Confirmar, preparar y guardar QuestionSet
   saveTargetFileName = 'questionset-edited.h5p';
@@ -975,8 +1005,14 @@ async function run() {
 
   const qsZipPath = path.join(directory, 'questionset-edited.h5p');
   const qsZip = await JSZip.loadAsync(fs.readFileSync(qsZipPath));
-  const qsMeta = JSON.parse(await qsZip.file('h5p.json').async('string'));
-  const qsContent = JSON.parse(await qsZip.file('content/content.json').async('string'));
+  const qsMetaRaw = await qsZip.file('h5p.json').async('string');
+  const qsContentRaw = await qsZip.file('content/content.json').async('string');
+  assert.equal(qsMetaRaw.includes('Material sintético para editor H5P-30'), false);
+  assert.equal(qsContentRaw.includes('Material sintético para editor H5P-30'), false);
+  assert.equal(qsContentRaw.includes('evidenceIds'), false);
+  assert.equal(qsContentRaw.includes('evidenciaIds'), false);
+  const qsMeta = JSON.parse(qsMetaRaw);
+  const qsContent = JSON.parse(qsContentRaw);
   assert.equal(qsMeta.mainLibrary, 'H5P.QuestionSet');
   assert.equal(qsMeta.title, 'Cuestionario H5P-30');
   assert.equal(qsContent.questions.length, 2);
@@ -1019,7 +1055,10 @@ async function run() {
   await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && document.getElementById("editor-title-input")?.value === "Reactivo MultiChoice H5P-30"');
 
   saveTargetFileName = 'multichoice-edited.h5p';
+  // MultiChoice fue editado sin confirmar evidencia -> aparece diálogo transparente de confirmación antes de empaquetar.
   await evaluate('document.getElementById("btn-editor-confirm-prepare").click()');
+  await waitFor('!document.getElementById("modal-confirm-dialog").classList.contains("hidden") && Boolean(document.getElementById("ui-confirm-accept"))');
+  await evaluate('document.getElementById("ui-confirm-accept").click()');
   await waitFor('!document.getElementById("btn-editor-save-file").classList.contains("hidden")');
   dialogMode = 'cancel';
   await evaluate('document.getElementById("btn-editor-save-file").click()');
@@ -1078,7 +1117,10 @@ async function run() {
   await evaluate(`document.querySelector('.btn-open-draft-editor[data-draft-id="${tfDraftId}"]').click()`);
   await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && document.getElementById("editor-tf-false")?.checked === true');
 
-  // Forzar fallo de registro tras escribir archivo -> archivo existe, aviso warning y borrador conservado
+  // Confirmar evidencia tras edición de TrueFalse y forzar fallo de registro tras escribir archivo
+  await evaluate('document.getElementById("btn-editor-confirm-evidence").click()');
+  await waitFor('document.getElementById("editor-evidence-status-pill")?.dataset.evidenceStatus === "linked"');
+  await evaluate('window.editorManager.flush()');
   saveTargetFileName = 'truefalse-edited.h5p';
   const origSaveExported = storage.saveExportedProject;
   storage.saveExportedProject = () => { throw new Error('fallo simulado de registro'); };
@@ -1104,7 +1146,86 @@ async function run() {
   assert.equal(tfContent.behaviour.feedbackOnWrong, 'Error: revisa por qué es falsa.');
   saveTargetFileName = 'output.h5p';
 
+  // =========================================================================
+  // H5P-37: PDF multipágina (salto a pág. 2), reasignación de evidencia y trazabilidad Paso 2
+  // =========================================================================
+  const makeTwoPagePdfBase64 = () => {
+    const p1 = 'BT /F1 14 Tf 72 720 Td (Pagina uno sobre redes locales.) Tj ET';
+    const p2 = 'BT /F1 14 Tf 72 720 Td (Pagina dos sobre protocolos cifrados TLS.) Tj ET';
+    const objs = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>',
+      `<< /Length ${p1.length} >>\nstream\n${p1}\nendstream`,
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>',
+      `<< /Length ${p2.length} >>\nstream\n${p2}\nendstream`
+    ];
+    let pdf = '%PDF-1.4\n';
+    const offs = [0];
+    objs.forEach((o, i) => { offs.push(Buffer.byteLength(pdf, 'latin1')); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xref = Buffer.byteLength(pdf, 'latin1');
+    pdf += `xref\n0 ${offs.length}\n0000000000 65535 f \n`;
+    offs.slice(1).forEach(off => { pdf += `${String(off).padStart(10, '0')} 00000 n \n`; });
+    return Buffer.from(`${pdf}trailer\n<< /Size ${offs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`, 'latin1').toString('base64');
+  };
+
+  await evaluate(`window.coursesManager.startProjectCreation('unassigned')`);
+  await waitFor('!document.getElementById("panel-upload").classList.contains("hidden")');
+  await evaluate(`(() => {
+    const raw = atob(${JSON.stringify(makeTwoPagePdfBase64())});
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const pdfFile = new File([bytes], 'guia-multipagina.pdf', { type: 'application/pdf', lastModified: 1700000002000 });
+    const transfer = new DataTransfer();
+    transfer.items.add(pdfFile);
+    const input = document.getElementById('upload-file-input');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor('!document.getElementById("btn-next-step").disabled');
+  await evaluate('document.getElementById("btn-next-step").click()');
+  await waitFor('!document.getElementById("panel-selector").classList.contains("hidden")');
+
+  // Formato no-MVP (Flashcards) muestra trazabilidad de solo lectura en Paso 2 con Pág. 2 y salto directo al visor PDF
+  await evaluate(`(() => {
+    document.querySelector('.activity-type-card[data-activity-type="flashcards"]').click();
+    const count = document.getElementById('question-count');
+    count.value = '2';
+    count.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('btn-generate-h5p').click();
+  })()`);
+  await waitFor('!document.getElementById("step2-traceability-container").classList.contains("hidden") && Boolean(document.getElementById("step2-traceability-panel"))');
+  await evaluate('document.getElementById("step2-traceability-panel").open = true');
+  assert.match(await evaluate('document.getElementById("step2-traceability-panel").textContent'), /Pág\. 2/);
+  await evaluate('document.querySelector("[data-action=open-step2-evidence-source][data-evidence-id=E2]").click()');
+  await waitFor('!document.getElementById("preview-modal").classList.contains("hidden") && (document.getElementById("pdf-page-indicator")?.textContent || "").includes("2 / 2")');
+  assert.match(await evaluate('document.querySelector(".preview-evidence-banner")?.textContent || ""'), /Pág\. 2/);
+  await evaluate('document.getElementById("btn-close-preview").click()');
+  await waitFor('document.getElementById("preview-modal").classList.contains("hidden")');
+
+  // Formato editable (QuestionSet) sobre el mismo PDF multipágina: reasignar evidencia E1 + E2 mediante el modal selector
+  await evaluate(`(() => {
+    document.querySelector('.activity-type-card[data-activity-type="questionset"]').click();
+    const count = document.getElementById('question-count');
+    count.value = '2';
+    count.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('btn-generate-h5p').click();
+  })()`);
+  await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && Boolean(document.getElementById("btn-editor-reassign-evidence"))');
+  await evaluate('document.getElementById("btn-editor-reassign-evidence").click()');
+  await waitFor('Boolean(document.getElementById("evidence-pick-E2"))');
+  await evaluate(`(() => {
+    const cb = document.getElementById('evidence-pick-E2');
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await evaluate('document.getElementById("evidence-picker-save").click()');
+  await waitFor('document.querySelectorAll("#editor-evidence-section [data-evidence-card]").length === 2');
+  await evaluate('window.editorManager.flush()');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+
   assertNoListeners();
-  console.log('PASS: paquete Linux, aislamiento, preload/IPC, workers, editor H5P-30 (QuestionSet, MultiChoice, TrueFalse), 9 formatos directos, errores, recuperación tras reinicio, guardado, registro, permisos por ventana y ausencia de puertos TCP de escucha. Interfaz a 840 × 600 y contraste WCAG AA comprobados. Gemini y diálogo simulados.');
+  console.log('PASS: paquete Linux, aislamiento, preload/IPC, workers, editor H5P-30 + trazabilidad H5P-37 (PDF multipágina, reasignación, contexto local sin fuente, trazabilidad Paso 2, .h5p limpio), 9 formatos directos, errores, recuperación tras reinicio, guardado, registro, permisos por ventana y ausencia de puertos TCP de escucha. Interfaz a 840 × 600 y contraste WCAG AA comprobados. Gemini y diálogo simulados.');
   app.exit(0);
 }
