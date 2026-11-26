@@ -18,6 +18,8 @@
     files: [],
     currentIndex: 0,
     isOpen: false,
+    initialPdfPage: null,
+    evidenceContext: null,
     pdfDoc: null,
     pdfPage: 1,
     pdfTotalPages: 0,
@@ -235,6 +237,84 @@
     }
   }
 
+  function renderEvidenceBannerHtml(context) {
+    if (!context || !context.fragment) return '';
+    const frag = context.fragment;
+    const locParts = [];
+    if (Number.isInteger(frag.page) && frag.page >= 1) locParts.push(`Pág. ${frag.page}`);
+    if (frag.section) locParts.push(frag.section);
+    if (locParts.length === 0 && Number.isInteger(frag.startOffset)) {
+      locParts.push(`Pos. ${frag.startOffset}–${frag.endOffset}`);
+    }
+    return `
+      <div class="preview-evidence-banner" role="note" aria-label="Fragmento de evidencia consultado">
+        <div class="preview-evidence-banner-head">
+          <span class="editor-evidence-id-chip">${escapeHtml(frag.id || 'Ref.')}</span>
+          <strong>${escapeHtml(frag.documentName || '')}</strong>
+          <span>${escapeHtml(locParts.join(' · '))}</span>
+        </div>
+        <p class="preview-evidence-banner-excerpt">${escapeHtml(frag.excerpt || '')}</p>
+      </div>
+    `;
+  }
+
+  function renderExtractedEvidenceContext(context, file = null, ext = '') {
+    bodyEl.innerHTML = '';
+    cleanupPdfResources();
+    const frag = context?.fragment;
+    if (!frag) return;
+    const surrounding = Array.isArray(context.surroundingFragments) && context.surroundingFragments.length > 0
+      ? context.surroundingFragments
+      : [frag];
+    const hasFile = Boolean(file);
+    const intro = hasFile
+      ? `Este archivo (.${escapeHtml(ext.toUpperCase())}) no tiene vista previa visual directa; se muestran el fragmento citado y su contexto extraído real.`
+      : 'El archivo original no está cargado en esta sesión; se muestran el extracto guardado localmente y sus fragmentos vecinos del mismo documento.';
+
+    setLoadStatus('Contexto extraído de evidencia listo.');
+
+    const cardsHtml = surrounding.map(entry => {
+      const isCited = entry.id === frag.id;
+      const loc = [];
+      if (Number.isInteger(entry.page) && entry.page >= 1) loc.push(`Pág. ${entry.page}`);
+      if (entry.section) loc.push(entry.section);
+      if (loc.length === 0) loc.push(`Sin numeración de página · Pos. ${entry.startOffset}–${entry.endOffset}`);
+      return `
+        <article class="preview-context-fragment${isCited ? ' is-cited' : ''}">
+          <header class="preview-context-fragment-head">
+            <span class="editor-evidence-id-chip">${escapeHtml(entry.id)}</span>
+            <span>${escapeHtml(loc.join(' · '))}</span>
+            ${isCited ? '<span class="preview-context-cited-tag">Fragmento citado</span>' : ''}
+          </header>
+          <p class="preview-context-fragment-text">${escapeHtml(entry.excerpt)}</p>
+        </article>
+      `;
+    }).join('');
+
+    const fileMetaHtml = file ? `
+      <div class="preview-metadata-box">
+        <div class="preview-metadata-row">
+          <span class="preview-metadata-label">Extensión:</span>
+          <span class="preview-metadata-value">.${escapeHtml(ext.toUpperCase())}</span>
+        </div>
+        <div class="preview-metadata-row">
+          <span class="preview-metadata-label">Tamaño:</span>
+          <span class="preview-metadata-value">${formatBytes(file.size)}</span>
+        </div>
+      </div>
+    ` : '';
+
+    bodyEl.innerHTML = `
+      <div class="preview-evidence-context-view">
+        <p class="preview-text-notice" role="status">${intro}</p>
+        ${fileMetaHtml}
+        <div class="preview-context-fragments-list">
+          ${cardsHtml}
+        </div>
+      </div>
+    `;
+  }
+
   /**
    * Renderiza un archivo PDF en <canvas> mediante PDF.js (multiplataforma, sin iframe blob:).
    * @param {File} file
@@ -244,8 +324,10 @@
     bodyEl.innerHTML = '';
     cleanupPdfResources();
     setLoadStatus('Cargando vista previa…');
+    const evidenceBanner = renderEvidenceBannerHtml(state.evidenceContext);
     bodyEl.innerHTML = `
       <div class="preview-pdf-shell">
+        ${evidenceBanner}
         <div class="preview-pdf-toolbar" role="toolbar" aria-label="Controles del visor PDF">
           <div class="preview-pdf-toolbar-group">
             <button type="button" class="btn-secondary btn-pdf-tool" id="btn-pdf-prev" disabled aria-label="Página anterior">Anterior</button>
@@ -287,7 +369,9 @@
 
       state.pdfDoc = pdfDoc;
       state.pdfTotalPages = pdfDoc.numPages;
-      state.pdfPage = 1;
+      const requestedPage = Number.isInteger(state.initialPdfPage) ? state.initialPdfPage : 1;
+      state.pdfPage = Math.max(1, Math.min(requestedPage, pdfDoc.numPages));
+      state.initialPdfPage = null;
       state.pdfAutoFit = true;
 
       const prevPageBtn = bodyEl.querySelector('#btn-pdf-prev');
@@ -358,6 +442,12 @@
 
       const wrapper = document.createElement('div');
       wrapper.className = 'preview-text-wrapper';
+
+      if (state.evidenceContext?.fragment) {
+        const bannerHost = document.createElement('div');
+        bannerHost.innerHTML = renderEvidenceBannerHtml(state.evidenceContext);
+        if (bannerHost.firstElementChild) wrapper.appendChild(bannerHost.firstElementChild);
+      }
 
       if (isTruncated) {
         const notice = document.createElement('p');
@@ -479,6 +569,8 @@
       renderPdf(currentFile, token);
     } else if (TEXT_EXTENSIONS.includes(ext) || (currentFile.type && currentFile.type.startsWith('text/'))) {
       renderText(currentFile, token);
+    } else if (state.evidenceContext?.fragment) {
+      renderExtractedEvidenceContext(state.evidenceContext, currentFile, ext);
     } else {
       renderUnsupportedOffice(currentFile, ext);
     }
@@ -490,6 +582,8 @@
   function nextFile() {
     if (state.currentIndex < state.files.length - 1) {
       state.currentIndex++;
+      state.evidenceContext = null;
+      state.initialPdfPage = null;
       renderCurrentFile();
     }
   }
@@ -500,6 +594,8 @@
   function prevFile() {
     if (state.currentIndex > 0) {
       state.currentIndex--;
+      state.evidenceContext = null;
+      state.initialPdfPage = null;
       renderCurrentFile();
     }
   }
@@ -530,6 +626,8 @@
 
   function cleanupModalState() {
     state.isOpen = false;
+    state.initialPdfPage = null;
+    state.evidenceContext = null;
     loadToken++;
     cleanupPdfResources();
     if (loadStatusEl) loadStatusEl.textContent = '';
@@ -541,12 +639,15 @@
    * Abre el modal de previsualización para una lista de archivos y un índice dado.
    * @param {Array<File>} fileList
    * @param {number} initialIndex
+   * @param {{ initialPage?: number|null, evidenceContext?: object|null }} [options]
    */
-  function openModal(fileList, initialIndex = 0) {
+  function openModal(fileList, initialIndex = 0, options = {}) {
     if (!fileList || fileList.length === 0) return;
 
     state.files = Array.from(fileList);
     state.currentIndex = Math.max(0, Math.min(initialIndex, state.files.length - 1));
+    state.initialPdfPage = Number.isInteger(options?.initialPage) && options.initialPage >= 1 ? options.initialPage : null;
+    state.evidenceContext = options?.evidenceContext || null;
     state.isOpen = true;
 
     if (modalEl) {
@@ -558,6 +659,37 @@
     }
 
     renderCurrentFile();
+    document.addEventListener('keydown', handleKeyDown);
+  }
+
+  /**
+   * Abre el visor de contexto extraído cuando el archivo original no está cargado en sesión
+   * (ej. al reabrir un borrador o proyecto guardado).
+   */
+  function openEvidenceContext(context) {
+    if (!context || !context.fragment || !modalEl) return;
+    state.files = [];
+    state.currentIndex = 0;
+    state.initialPdfPage = null;
+    state.evidenceContext = context;
+    state.isOpen = true;
+
+    window.uiDialog?.open(modalEl, {
+      focus: closeBtnEl,
+      onEscape: closeModal,
+      onClose: cleanupModalState
+    });
+
+    const frag = context.fragment;
+    titleEl.textContent = frag.documentName || 'Evidencia documental';
+    titleEl.title = frag.documentName || '';
+    subtitleEl.textContent = `Fragmento ${frag.id || ''} • Contexto guardado localmente`;
+    counterEl.textContent = '1 / 1';
+    prevBtnEl.disabled = true;
+    nextBtnEl.disabled = true;
+    detailsEl.textContent = 'Evidencia documental local';
+
+    renderExtractedEvidenceContext(context, null, getFileExtension(frag.documentName || ''));
     document.addEventListener('keydown', handleKeyDown);
   }
 
@@ -632,6 +764,7 @@
   // Interfaz pública para ser consumida desde upload.js o cualquier otro módulo
   window.previewManager = {
     open: openModal,
+    openEvidenceContext,
     close: closeModal,
     next: nextFile,
     prev: prevFile,

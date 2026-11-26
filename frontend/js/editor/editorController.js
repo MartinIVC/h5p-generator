@@ -24,6 +24,12 @@
     throw new Error('H5PEditorForms no está cargado.');
   }
 
+  function getEvidenceApi() {
+    if (root && root.H5PEditorEvidence) return root.H5PEditorEvidence;
+    if (typeof require === 'function') return require('./editorEvidence');
+    return null;
+  }
+
   function sanitizeSuggestedFileName(title, activityType) {
     const defaults = {
       questionset: 'cuestionario',
@@ -50,16 +56,18 @@
     return false;
   }
 
-  function createEditorController({ container, api = null, dialog = null, onBack = null, onExported = null, onSessionClosed = null } = {}) {
+  function createEditorController({ container, api = null, dialog = null, onBack = null, onExported = null, onSessionClosed = null, onOpenSource = null, pickEvidence = null } = {}) {
     const State = getStateApi();
     const Autosave = getAutosaveApi();
     const Forms = getFormsApi();
+    const Evidence = getEvidenceApi();
 
     let state = State.createEditorState(null);
     let autosave = null;
     let contextToken = 0;
     let resizeObserver = null;
     let backCallback = onBack;
+    let openSourceCallback = onOpenSource;
     let preparingCancelRequested = false;
 
     function getApi() {
@@ -170,6 +178,9 @@
             const prevIds = new Set((state.activity?.items || []).map(item => item.id));
             state.activity = State.cloneValue(response.activity);
             state.issues = Array.isArray(response.issues) ? response.issues : State.computeLocalIssues(response.activity);
+            state.evidenceWarnings = Array.isArray(response.evidenceWarnings)
+              ? response.evidenceWarnings
+              : State.computeLocalEvidenceWarnings(response.activity);
             if (batch.some(op => op.type === 'addItem')) {
               const added = state.activity.items.find(item => !prevIds.has(item.id));
               if (added) state.activeItemId = added.id;
@@ -184,18 +195,24 @@
             // Conserva el estado local mientras existan ediciones pendientes por enviar al proceso principal.
             if (!autosave.hasPending()) {
               state.issues = Array.isArray(response.issues) ? response.issues : State.computeLocalIssues(response.activity);
+              state.evidenceWarnings = Array.isArray(response.evidenceWarnings)
+                ? response.evidenceWarnings
+                : State.computeLocalEvidenceWarnings(response.activity);
               state.activity.revision = response.activity.revision;
               state.activity.reviewedRevision = response.activity.reviewedRevision;
-              // Sincronizar marca reviewed por ítem sin sobrescribir espacios en blanco mientras el docente escribe.
+              // Sincronizar marca reviewed y estado de evidencia sin sobrescribir espacios en blanco mientras el docente escribe.
               const serverById = new Map(response.activity.items.map(item => [item.id, item]));
               state.activity.items.forEach(localItem => {
                 const srv = serverById.get(localItem.id);
                 if (!srv) return;
                 if (srv.reviewed) localItem.reviewed = true;
                 else delete localItem.reviewed;
+                if (Array.isArray(srv.evidenceIds)) localItem.evidenceIds = [...srv.evidenceIds];
+                if (srv.evidenceStatus) localItem.evidenceStatus = srv.evidenceStatus;
               });
             } else {
               state.issues = State.computeLocalIssues(state.activity);
+              state.evidenceWarnings = State.computeLocalEvidenceWarnings(state.activity);
             }
             syncIncremental();
           }
@@ -218,6 +235,7 @@
       const { activity: nextActivity, changed } = State.applyOptimisticOperation(state.activity, operation);
       state.activity = nextActivity;
       state.issues = State.computeLocalIssues(state.activity);
+      state.evidenceWarnings = State.computeLocalEvidenceWarnings(state.activity);
       if (changed) {
         invalidatePreparedReview();
       }
@@ -322,6 +340,7 @@
       }
 
       state.issues = State.computeLocalIssues(state.activity);
+      state.evidenceWarnings = State.computeLocalEvidenceWarnings(state.activity);
       if (state.issues.length > 0) {
         state.exportState = 'idle';
         state.exportTone = 'error';
@@ -329,6 +348,24 @@
         syncIncremental();
         goToFirstError();
         return;
+      }
+
+      const actionableEvWarnings = State.getActionableEvidenceWarnings(state.evidenceWarnings);
+      const dlg = getDialog();
+      if (actionableEvWarnings.length > 0 && dlg && typeof dlg.confirm === 'function') {
+        const affectedItems = new Set(actionableEvWarnings.map(w => w.itemId).filter(Boolean)).size || actionableEvWarnings.length;
+        const confirmedWithWarnings = await dlg.confirm({
+          title: '¿Preparar H5P con evidencia pendiente?',
+          message: affectedItems === 1
+            ? 'Hay 1 elemento con evidencia pendiente de revisión o sin fragmentos vinculados. Los extractos no se incluirán en el .h5p. ¿Confirmas que ya revisaste su contenido y deseas continuar?'
+            : `Hay ${affectedItems} elementos con evidencia pendiente de revisión o sin fragmentos vinculados. Los extractos no se incluirán en el .h5p. ¿Confirmas que ya revisaste su contenido y deseas continuar?`,
+          confirmLabel: 'Confirmar y preparar H5P'
+        });
+        if (token !== contextToken) return;
+        if (!confirmedWithWarnings) {
+          focusControl('#btn-editor-confirm-prepare');
+          return;
+        }
       }
 
       const bridge = getApi();
@@ -562,6 +599,128 @@
       }
     }
 
+    async function handleConfirmItemEvidence() {
+      if (!state.activity || !state.activity.evidence) return;
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
+      const activeItem = State.getActiveItem(state);
+      if (!activeItem || !Array.isArray(activeItem.evidenceIds) || activeItem.evidenceIds.length === 0) return;
+      applyLocalEdit({ type: 'confirmItemEvidence', itemId: activeItem.id }, { immediate: true });
+      await autosave?.flush();
+      focusControl('#btn-editor-reassign-evidence');
+    }
+
+    function openEvidencePickerDialog(evidence, initialIds) {
+      if (typeof pickEvidence === 'function') {
+        return Promise.resolve(pickEvidence(evidence, initialIds));
+      }
+      if (typeof document === 'undefined' || !Evidence) return Promise.resolve(null);
+      const modal = document.getElementById('modal-confirm-dialog');
+      const dlg = getDialog();
+      if (!modal || !dlg || typeof dlg.open !== 'function') return Promise.resolve(null);
+
+      let selected = new Set(Array.isArray(initialIds) ? initialIds : []);
+      let query = '';
+
+      modal.innerHTML = `
+        <section class="modal-dialog-content evidence-picker-dialog" aria-labelledby="evidence-picker-title">
+          <header class="modal-dialog-header">
+            <h2 class="modal-dialog-title" id="evidence-picker-title">Asignar evidencia documental</h2>
+            <button type="button" class="btn-icon" id="evidence-picker-close" aria-label="Cerrar">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12" /></svg>
+            </button>
+          </header>
+          <div class="evidence-picker-body" id="evidence-picker-body"></div>
+          <footer class="modal-dialog-footer">
+            <button type="button" class="btn-secondary" id="evidence-picker-cancel">Cancelar</button>
+            <button type="button" class="btn-primary" id="evidence-picker-save">Guardar evidencia</button>
+          </footer>
+        </section>
+      `;
+
+      const bodyHost = modal.querySelector('#evidence-picker-body');
+      const renderBody = (keepSearchFocus = false) => {
+        const prevInput = keepSearchFocus ? modal.querySelector('#evidence-picker-search') : null;
+        const selStart = prevInput?.selectionStart ?? null;
+        bodyHost.innerHTML = Evidence.renderEvidencePickerBodyHtml(evidence, Array.from(selected), query);
+        const searchInput = modal.querySelector('#evidence-picker-search');
+        searchInput?.addEventListener('input', e => {
+          query = String(e.target.value || '');
+          renderBody(true);
+        });
+        bodyHost.querySelectorAll('.evidence-picker-checkbox').forEach(cb => {
+          cb.addEventListener('change', () => {
+            if (cb.checked) {
+              if (selected.size < Evidence.MAX_EVIDENCE_PER_ITEM) selected.add(cb.value);
+            } else {
+              selected.delete(cb.value);
+            }
+            renderBody(false);
+          });
+        });
+        if (keepSearchFocus && searchInput) {
+          searchInput.focus();
+          if (selStart !== null && typeof searchInput.setSelectionRange === 'function') {
+            try { searchInput.setSelectionRange(selStart, selStart); } catch {}
+          }
+        }
+      };
+
+      renderBody(false);
+
+      return new Promise(resolve => {
+        let settled = false;
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          dlg.close(modal);
+          resolve(value);
+        };
+        dlg.open(modal, {
+          focus: '#evidence-picker-search',
+          onEscape: () => finish(null),
+          onClose: () => finish(null)
+        });
+        modal.querySelector('#evidence-picker-close')?.addEventListener('click', () => finish(null));
+        modal.querySelector('#evidence-picker-cancel')?.addEventListener('click', () => finish(null));
+        modal.querySelector('#evidence-picker-save')?.addEventListener('click', () => finish(Array.from(selected)));
+      });
+    }
+
+    async function handleOpenEvidencePicker() {
+      if (!state.activity || !state.activity.evidence) return;
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
+      const activeItem = State.getActiveItem(state);
+      if (!activeItem) return;
+      const token = contextToken;
+      const known = new Set(state.activity.evidence.fragments.map(f => f.id));
+      const initialIds = (Array.isArray(activeItem.evidenceIds) ? activeItem.evidenceIds : []).filter(id => known.has(id));
+      const chosen = await openEvidencePickerDialog(state.activity.evidence, initialIds);
+      if (token !== contextToken || chosen === null) return;
+      applyLocalEdit({ type: 'setItemEvidence', itemId: activeItem.id, evidenceIds: chosen }, { immediate: true });
+      await autosave?.flush();
+      focusControl('#btn-editor-reassign-evidence');
+    }
+
+    function handleOpenEvidenceSource(evidenceId) {
+      const evidence = state.activity?.evidence;
+      if (!evidence || !Array.isArray(evidence.fragments) || !evidenceId) return;
+      const fragment = evidence.fragments.find(frag => frag.id === evidenceId);
+      if (!fragment) return;
+      const surroundingFragments = Evidence
+        ? Evidence.getSurroundingFragments(evidence.fragments, evidenceId)
+        : [fragment];
+      const payload = {
+        fragment,
+        surroundingFragments,
+        sourceAvailable: state.liveSourceNames.has(fragment.documentName)
+      };
+      if (typeof openSourceCallback === 'function') {
+        const handled = openSourceCallback(payload);
+        if (handled) return;
+      }
+      root?.previewManager?.openEvidenceContext?.(payload);
+    }
+
     async function handleBack() {
       if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
       if (autosave && state.sessionId && (autosave.hasPending() || autosave.isSaving())) {
@@ -692,6 +851,15 @@
           case 'reveal-file':
             void handleRevealFile();
             break;
+          case 'confirm-item-evidence':
+            void handleConfirmItemEvidence();
+            break;
+          case 'open-evidence-picker':
+            void handleOpenEvidencePicker();
+            break;
+          case 'open-evidence-source':
+            handleOpenEvidenceSource(btn.dataset.evidenceId);
+            break;
           case 'back':
             void handleBack();
             break;
@@ -704,9 +872,11 @@
     function mountSession(sessionDto, options = {}) {
       contextToken++;
       if (typeof options.onBack === 'function') backCallback = options.onBack;
+      openSourceCallback = typeof options.onOpenSource === 'function' ? options.onOpenSource : onOpenSource;
       state = State.createEditorState({
         ...sessionDto,
-        origin: options.origin || sessionDto?.origin || 'wizard'
+        origin: options.origin || sessionDto?.origin || 'wizard',
+        liveSourceNames: options.liveSourceNames || sessionDto?.liveSourceNames || []
       });
       state.lastSavedAt = new Date().toISOString();
       initAutosave(contextToken);

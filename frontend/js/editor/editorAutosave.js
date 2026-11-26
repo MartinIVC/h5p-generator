@@ -25,6 +25,10 @@
         return `setTrueFalseAnswer:${operation.itemId}`;
       case 'markItemReviewed':
         return `markItemReviewed:${operation.itemId}`;
+      case 'setItemEvidence':
+        return `setItemEvidence:${operation.itemId}`;
+      case 'confirmItemEvidence':
+        return `confirmItemEvidence:${operation.itemId}`;
       default:
         return null;
     }
