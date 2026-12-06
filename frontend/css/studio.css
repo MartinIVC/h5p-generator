@@ -777,7 +777,53 @@ button { -webkit-tap-highlight-color: transparent; }
 @keyframes h5p-spin {
   to { transform: rotate(360deg); }
 }
+.selector-context-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-left: 3px solid var(--md-sys-color-outline);
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.selector-context-banner[data-mode="rag"] {
+  border-color: color-mix(in srgb, var(--md-sys-color-primary) 40%, var(--md-sys-color-outline-variant));
+  border-left-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container-low);
+}
+.selector-context-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+.selector-context-banner[data-mode="rag"] .selector-context-pill {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.selector-context-text {
+  flex: 1 1 260px;
+  min-width: 0;
+  color: var(--md-sys-color-on-surface);
+}
 #generation-status {
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
   margin: 0;
   padding: 0.7rem 0.95rem;
   border-radius: 8px;
@@ -787,6 +833,30 @@ button { -webkit-tap-highlight-color: transparent; }
   color: var(--md-sys-color-on-surface);
   font-size: 13px;
   line-height: 1.5;
+}
+.generation-fallback-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem 0.9rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.65rem 0.95rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 35%, var(--md-sys-color-outline-variant));
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.generation-fallback-bar.hidden {
+  display: none;
+}
+.generation-fallback-hint {
+  flex: 1 1 240px;
+  min-width: 0;
+  color: var(--md-sys-color-on-surface);
 }
 #generation-status:empty {
   display: none;

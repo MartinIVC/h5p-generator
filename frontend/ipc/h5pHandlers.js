@@ -7,6 +7,7 @@ const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
 const EXTENSIONS = new Set(['pdf', 'txt', 'md', 'csv', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'odp', 'odt', 'ods', 'rtf']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVIDENCE_ID = /^E[1-9]\d{0,3}$/;
+const CONTEXT_MODES = new Set(['auto', 'global-stratified']);
 const EDITOR_ITEM_TEXT_FIELDS = new Set(['question', 'feedback', 'statement', 'feedbackOnCorrect', 'feedbackOnIncorrect']);
 
 const errors = {
@@ -37,7 +38,7 @@ function validDocument(value) {
 }
 
 function validGeneration(value) {
-  if (!objectWithKeys(value, ['documentIds', 'activityType', 'questionCount', 'instructions'], ['title', 'sessionId'])) return false;
+  if (!objectWithKeys(value, ['documentIds', 'activityType', 'questionCount', 'instructions'], ['title', 'sessionId', 'contextMode'])) return false;
   return Array.isArray(value.documentIds) && value.documentIds.length > 0 && value.documentIds.length <= 20 &&
     value.documentIds.every(id => typeof id === 'string' && UUID.test(id)) &&
     new Set(value.documentIds).size === value.documentIds.length &&
@@ -45,7 +46,8 @@ function validGeneration(value) {
     Number.isInteger(value.questionCount) && value.questionCount >= 1 && value.questionCount <= 20 &&
     typeof value.instructions === 'string' && value.instructions.length <= 10000 &&
     (value.title === undefined || (typeof value.title === 'string' && value.title.length <= 180 && !/[\x00-\x1f\x7f]/.test(value.title))) &&
-    (value.sessionId === undefined || (typeof value.sessionId === 'string' && UUID.test(value.sessionId)));
+    (value.sessionId === undefined || (typeof value.sessionId === 'string' && UUID.test(value.sessionId))) &&
+    (value.contextMode === undefined || (typeof value.contextMode === 'string' && CONTEXT_MODES.has(value.contextMode)));
 }
 
 function validSave(value) {

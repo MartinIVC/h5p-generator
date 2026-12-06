@@ -241,6 +241,68 @@
   const ACTIVITY_CARD_MAP = new Map(ACTIVITY_CARDS.map(card => [card.type, card]));
   const DEFAULT_FILE_NAMES = new Set(ACTIVITY_CARDS.map(card => card.defaultFileName));
   const EDITABLE_ACTIVITY_TYPES = new Set(['questionset', 'multichoice', 'truefalse']);
+  const DIRECT_FULL_THRESHOLD_CHARS = 60000;
+  const MAX_DIRECT_CONTEXT_CHARS = 180000;
+
+  function getInspectionMeta(file) {
+    const entry = state.inspections.get(file);
+    if (!entry) return null;
+    if (typeof entry === 'string') {
+      return { documentId: entry, characterCount: null, numPages: null, sectionCount: 0 };
+    }
+    return entry;
+  }
+
+  function getInspectionId(file) {
+    return getInspectionMeta(file)?.documentId || null;
+  }
+
+  function formatInspectionSummary(meta) {
+    if (!meta || !Number.isInteger(meta.characterCount)) return '';
+    const parts = [];
+    if (Number.isInteger(meta.numPages) && meta.numPages > 0) {
+      parts.push(`${meta.numPages} ${meta.numPages === 1 ? 'pág.' : 'págs.'}`);
+    } else if (Number.isInteger(meta.sectionCount) && meta.sectionCount > 0) {
+      parts.push(`${meta.sectionCount} ${meta.sectionCount === 1 ? 'sección' : 'secciones'}`);
+    }
+    parts.push(`${meta.characterCount.toLocaleString('es-CL')} caracteres`);
+    return parts.join(' · ');
+  }
+
+  function buildContextStrategyBannerHtml(files) {
+    const metas = files.map(file => getInspectionMeta(file)).filter(Boolean);
+    const allHaveChars = metas.length === files.length && metas.every(m => Number.isInteger(m.characterCount));
+    const docCount = files.length;
+    const docLabel = docCount === 1 ? 'documento' : 'documentos';
+    if (!allHaveChars) {
+      return `
+        <div id="selector-context-banner" class="selector-context-banner" data-mode="full" role="status">
+          <span class="selector-context-pill">Contexto completo</span>
+          <span class="selector-context-text">${docCount} ${docLabel} inspeccionado${docCount === 1 ? '' : 's'} y listo${docCount === 1 ? '' : 's'} para generar.</span>
+        </div>`;
+    }
+    const totalChars = metas.reduce((sum, m, idx) => sum + m.characterCount + (idx > 0 ? 2 : 0), 0);
+    const totalLabel = totalChars.toLocaleString('es-CL');
+    if (totalChars > MAX_DIRECT_CONTEXT_CHARS) {
+      return `
+        <div id="selector-context-banner" class="selector-context-banner" data-mode="rag" role="status">
+          <span class="selector-context-pill">Recuperación textual local (BM25)</span>
+          <span class="selector-context-text">Material extenso (${docCount} ${docLabel} · ${totalLabel} caracteres). Se seleccionarán fragmentos relevantes con tus instrucciones o una muestra estratificada de todo el material si las dejas vacías.</span>
+        </div>`;
+    }
+    if (totalChars > DIRECT_FULL_THRESHOLD_CHARS) {
+      return `
+        <div id="selector-context-banner" class="selector-context-banner" data-mode="hybrid" role="status">
+          <span class="selector-context-pill">Híbrido · Contexto completo / BM25</span>
+          <span class="selector-context-text">${docCount} ${docLabel} · ${totalLabel} caracteres. Se enviará el texto completo en evaluaciones globales o fragmentos BM25 si enfocas un tema específico.</span>
+        </div>`;
+    }
+    return `
+      <div id="selector-context-banner" class="selector-context-banner" data-mode="full" role="status">
+        <span class="selector-context-pill">Contexto completo</span>
+        <span class="selector-context-text">${docCount} ${docLabel} · ${totalLabel} caracteres listos para envío directo a Gemini.</span>
+      </div>`;
+  }
 
   function getActivityCard(activityType) {
     return ACTIVITY_CARD_MAP.get(activityType) || null;
@@ -462,6 +524,8 @@
       }
 
       // Renderizado normal de archivo válido
+      const inspectionSummary = formatInspectionSummary(getInspectionMeta(file));
+      const metaDisplay = inspectionSummary ? `${sizeStr} · ${inspectionSummary}` : sizeStr;
       return `
         <li class="file-item" data-index="${index}">
           <span class="file-item-number" aria-hidden="true">${num}</span>
@@ -474,7 +538,7 @@
           </svg>
           <div class="file-item-info">
             <span class="file-item-name" title="${safeName}">${safeName}</span>
-            <span class="file-item-size">${sizeStr}</span>
+            <span class="file-item-size">${escapeHtml(metaDisplay)}</span>
           </div>
           <button type="button" class="btn-icon file-item-preview" data-action="preview" data-index="${index}" title="Previsualizar archivo" aria-label="Previsualizar ${safeName}">
             <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -641,7 +705,7 @@
     }
 
     function forgetInspection(file) {
-      const id = state.inspections.get(file);
+      const id = getInspectionId(file);
       state.inspections.delete(file);
       if (id) window.academicAPI?.releaseDocument(id).catch(() => {});
     }
@@ -823,7 +887,12 @@
         summaryInfo.setAttribute('aria-live', 'polite');
         const totalBytes = validFiles.reduce((acc, f) => acc + (f.size || 0), 0);
         const plural = count === 1 ? 'archivo' : 'archivos';
-        summaryInfo.innerHTML = `<strong>${count}</strong> ${plural} válido${count === 1 ? '' : 's'} (${formatFileSize(totalBytes)} en total)`;
+        const metas = validFiles.map(f => getInspectionMeta(f));
+        const allInspectedChars = metas.length > 0 && metas.every(m => m && Number.isInteger(m.characterCount));
+        const charsSuffix = allInspectedChars
+          ? ` · ${metas.reduce((sum, m, idx) => sum + m.characterCount + (idx > 0 ? 2 : 0), 0).toLocaleString('es-CL')} caracteres inspeccionados`
+          : '';
+        summaryInfo.innerHTML = `<strong>${count}</strong> ${plural} válido${count === 1 ? '' : 's'} (${formatFileSize(totalBytes)} en total${charsSuffix})`;
       }
     }
 
@@ -999,6 +1068,7 @@
       if (!panelUpload || !panelSelector) return;
       panelSelector.classList.add('hidden');
       panelUpload.classList.remove('hidden');
+      updateUI();
       updateStepIndicators(1);
       document.getElementById('btn-next-step')?.focus();
     }
@@ -1044,7 +1114,12 @@
             state.inspectionError = `Documento ${i + 1}: ${result?.message || 'No se pudo inspeccionar el documento. Inténtalo nuevamente.'}`;
             return;
           }
-          state.inspections.set(file, result.documentId);
+          state.inspections.set(file, {
+            documentId: result.documentId,
+            characterCount: Number.isInteger(result.characterCount) ? result.characterCount : null,
+            numPages: Number.isInteger(result.numPages) ? result.numPages : null,
+            sectionCount: Number.isInteger(result.sectionCount) ? result.sectionCount : 0
+          });
           newlyInspectedCount++;
         }
       } catch {
@@ -1093,14 +1168,17 @@
 
       const initialCard = getActivityCard(state.activityType);
       const initialFileName = initialCard ? initialCard.defaultFileName : 'cuestionario';
+      const contextStrategyBannerHtml = buildContextStrategyBannerHtml(files);
 
       panelSelector.innerHTML = `
         <section class="upcoming-step-card activity-selector-card" id="activity-selector-card" aria-labelledby="selector-title">
           <header class="selector-panel-header">
             <span class="home-kicker">PASO 02 / CONFIGURACIÓN DE ACTIVIDAD</span>
             <h2 id="selector-title" class="selector-panel-title" tabindex="-1">Configura tu actividad H5P</h2>
-            <p class="selector-intro">Elige entre los 12 formatos interactivos, define su extensión e incluye instrucciones opcionales. Al generar, el texto de los documentos y tus instrucciones se enviarán a Gemini.</p>
+            <p class="selector-intro">Elige entre los 12 formatos interactivos, define su extensión e incluye instrucciones opcionales. Al generar, el material seleccionado y tus instrucciones se enviarán a Gemini.</p>
           </header>
+
+          ${contextStrategyBannerHtml}
 
           <div class="selector-section-bar">
             <h3 class="selector-section-title">1. Formato interactivo</h3>
@@ -1161,6 +1239,10 @@
             <button type="button" class="btn-secondary btn-cancel-generation" id="btn-cancel-generation">Cancelar</button>
           </div>
           <p id="generation-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="generation-fallback-bar" class="generation-fallback-bar hidden" aria-hidden="true">
+            <span class="generation-fallback-hint">Si prefieres abarcar todo el material sin filtrar por esas palabras clave, puedes reintentar con muestreo estratificado.</span>
+            <button type="button" class="btn-secondary btn-sm" id="btn-retry-global-coverage">Generar con cobertura global</button>
+          </div>
           <div id="step2-traceability-container" class="step2-traceability-container hidden"></div>
 
           <footer class="upcoming-step-actions selector-footer-actions">
@@ -1198,6 +1280,8 @@
       const revealSavedButton = document.getElementById('btn-reveal-saved-h5p');
       const openExistingEditorButton = document.getElementById('btn-open-existing-editor');
       const status = document.getElementById('generation-status');
+      const fallbackBar = document.getElementById('generation-fallback-bar');
+      const retryGlobalButton = document.getElementById('btn-retry-global-coverage');
       const step2TraceabilityEl = document.getElementById('step2-traceability-container');
       const progressBanner = document.getElementById('generation-progress');
       const progressStep = document.getElementById('generation-progress-step');
@@ -1233,7 +1317,14 @@
         returnToMaterial();
       });
 
-      const showStatus = (message, tone = 'info') => {
+      const setGlobalFallbackVisible = (visible) => {
+        if (!fallbackBar) return;
+        fallbackBar.classList.toggle('hidden', !visible);
+        fallbackBar.setAttribute('aria-hidden', String(!visible));
+        if (retryGlobalButton) retryGlobalButton.disabled = !visible || isGenerating || isSaving;
+      };
+
+      const showStatus = (message, tone = 'info', { allowGlobalFallback = false } = {}) => {
         const normalizedTone = tone === true ? 'error' : (tone === false ? 'info' : tone);
         const isError = normalizedTone === 'error';
         status.setAttribute('role', isError ? 'alert' : 'status');
@@ -1245,6 +1336,7 @@
           delete status.dataset.state;
         }
         status.textContent = message;
+        setGlobalFallbackVisible(Boolean(allowGlobalFallback && message));
       };
 
       const invalidatePreparedPackage = () => {
@@ -1253,6 +1345,7 @@
         lastSavedProjectId = null;
         saveButton.classList.add('hidden');
         revealSavedButton?.classList.add('hidden');
+        setGlobalFallbackVisible(false);
         if (step2TraceabilityEl) {
           step2TraceabilityEl.innerHTML = '';
           step2TraceabilityEl.classList.add('hidden');
@@ -1325,6 +1418,9 @@
           }
         }
         if (showSelectedFormatBtn) showSelectedFormatBtn.disabled = controlsLocked;
+        if (retryGlobalButton && fallbackBar && !fallbackBar.classList.contains('hidden')) {
+          retryGlobalButton.disabled = controlsLocked;
+        }
 
         if (countLabel) {
           countLabel.textContent = selectedCard
@@ -1612,7 +1708,7 @@
 
       syncSelectorUI();
 
-      generateButton.addEventListener('click', async () => {
+      async function runGeneration({ contextMode = 'auto' } = {}) {
         const selectedCard = getActivityCard(state.activityType);
         if (!selectedCard) {
           showStatus('Selecciona un tipo de actividad antes de generar.', true);
@@ -1664,12 +1760,12 @@
           if (!window.configManager.hasApiKey()) {
             setGeneratingState(false);
             await window.configManager.requireApiKey(() => {
-              if (isCurrentView(operation.version)) generateButton.click();
+              if (isCurrentView(operation.version)) runGeneration({ contextMode });
             }, () => isCurrentView(operation.version));
             return;
           }
           invalidatePreparedPackage();
-          const documentIds = state.files.map(file => state.inspections.get(file));
+          const documentIds = state.files.map(file => getInspectionId(file));
           const payload = {
             documentIds,
             activityType: selectedCard.type,
@@ -1677,6 +1773,7 @@
             instructions: state.prompt
           };
           if (requestedTitle) payload.title = requestedTitle;
+          if (contextMode === 'global-stratified') payload.contextMode = 'global-stratified';
 
           if (isEditableFormat) {
             progressStep.textContent = 'Preparando borrador y sesión de edición…';
@@ -1713,9 +1810,11 @@
             payload.sessionId = sessionId;
           }
 
-          progressStep.textContent = isEditableFormat
-            ? 'Generando contenido editable con Gemini…'
-            : 'Generando y preparando la actividad H5P…';
+          progressStep.textContent = contextMode === 'global-stratified'
+            ? 'Seleccionando muestra representativa del material y generando con Gemini…'
+            : (isEditableFormat
+              ? 'Generando contenido editable con Gemini…'
+              : 'Generando y preparando la actividad H5P…');
           operation.requestSent = true;
           const result = await window.academicAPI.generateH5P(payload);
           if (!isCurrent()) {
@@ -1733,8 +1832,9 @@
                 temporarySessionId = null;
               }
               const tone = result?.code === 'GENERATION_CANCELLED' ? 'info' : 'error';
-              showStatus(result?.message || 'No se pudo generar la actividad.', tone);
-              focusControl(generateButton);
+              const canRetryGlobal = result?.code === 'NO_RELEVANT_CONTEXT';
+              showStatus(result?.message || 'No se pudo generar la actividad.', tone, { allowGlobalFallback: canRetryGlobal });
+              focusControl(canRetryGlobal && retryGlobalButton ? retryGlobalButton : generateButton);
               return;
             }
             temporarySessionId = null;
@@ -1745,8 +1845,9 @@
           }
           if (result?.status !== 'ok' || result.kind !== 'package') {
             const tone = result?.code === 'GENERATION_CANCELLED' ? 'info' : 'error';
-            showStatus(result?.message || 'No se pudo generar la actividad.', tone);
-            focusControl(generateButton);
+            const canRetryGlobal = result?.code === 'NO_RELEVANT_CONTEXT';
+            showStatus(result?.message || 'No se pudo generar la actividad.', tone, { allowGlobalFallback: canRetryGlobal });
+            focusControl(canRetryGlobal && retryGlobalButton ? retryGlobalButton : generateButton);
             return;
           }
           packageId = result.packageId;
@@ -1759,7 +1860,10 @@
             step2TraceabilityEl.classList.toggle('hidden', !html);
           }
           const unit = result.questionCount === 1 ? selectedCard.unitSingular : selectedCard.unitPlural;
-          showStatus(`${selectedCard.label} preparada con ${result.questionCount} ${unit}. Puedes revisar su trazabilidad aquí, guardarlo y revisarlo en Lumi. Comprueba las respuestas y explicaciones antes de usarlo con estudiantes.`, 'success');
+          const ragNote = result.contextSummary?.mode === 'rag-bm25'
+            ? ` Se seleccionaron ${result.contextSummary.selectedFragments} fragmentos mediante recuperación textual local.`
+            : '';
+          showStatus(`${selectedCard.label} preparada con ${result.questionCount} ${unit}.${ragNote} Puedes revisar su trazabilidad aquí, guardarlo y revisarlo en Lumi. Comprueba las respuestas y explicaciones antes de usarlo con estudiantes.`, 'success');
           focusControl(saveButton);
         } catch {
           if (temporarySessionId) {
@@ -1778,7 +1882,10 @@
             if (isGenerating && isCurrentView(operation.version)) setGeneratingState(false);
           }
         }
-      });
+      }
+
+      generateButton.addEventListener('click', () => runGeneration({ contextMode: 'auto' }));
+      retryGlobalButton?.addEventListener('click', () => runGeneration({ contextMode: 'global-stratified' }));
       saveButton.addEventListener('click', async () => {
         if (!packageId || isSaving || isGenerating) return;
         const suggestedName = nameInput.value.trim();
@@ -1876,8 +1983,8 @@
     getActivityType: () => state.activityType,
     getQuestionCount: () => state.questionCount,
     getActivityConfig: () => ({ activityType: state.activityType, questionCount: state.questionCount }),
-    getDocumentIds: () => state.files.length && state.files.every(file => state.inspections.has(file))
-      ? state.files.map(file => state.inspections.get(file)) : [],
+    getDocumentIds: () => state.files.length && state.files.every(file => Boolean(getInspectionId(file)))
+      ? state.files.map(file => getInspectionId(file)) : [],
     flushDraft: () => flushDraftHandler(),
     leaveWizard: () => leaveWizardHandler(),
     onDraftDeleted: (draftId) => draftDeletedHandler(draftId),
