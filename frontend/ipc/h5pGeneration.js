@@ -4,10 +4,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { Worker } = require('node:worker_threads');
-const { generateQuestionsFromChunk, MAX_SOURCE_CHARS, RESPONSE_REASONS } = require('../../backend/llmClient');
+const { generateQuestionsFromChunk, MAX_SOURCE_CHARS, MAX_EVIDENCE_CONTEXT_CHARS, RESPONSE_REASONS } = require('../../backend/llmClient');
 const { ACTIVITY_SPECS, resolveActivityType, isValidActivityCount } = require('../../backend/prompts');
 const { writeH5PFile } = require('../../backend/h5pPacker');
-const { buildEvidenceMapFromDocuments, buildReadOnlyTraceability } = require('../../backend/evidence');
+const { buildReadOnlyTraceability } = require('../../backend/evidence');
+const { RAG_LIMITS, computeTotalRawChars, selectContextForGeneration } = require('../../backend/rag/contextSelector');
 const { createEditableActivity, toPackageItems } = require('../../backend/editor/editableActivity');
 const { confirmActivityReview } = require('../../backend/editor/activityEdits');
 
@@ -15,7 +16,8 @@ const EDITABLE_TYPES = new Set(['questionset', 'multichoice', 'truefalse']);
 
 const messages = {
   DOCUMENT_NOT_FOUND: 'Los documentos ya no están disponibles. Vuelve a seleccionarlos.',
-  SOURCE_TOO_LARGE: 'El texto combinado de los documentos supera el presupuesto máximo de 200.000 caracteres para envío directo a Gemini. Reduce los archivos seleccionados o divide el material.',
+  SOURCE_TOO_LARGE: 'El texto seleccionado supera el presupuesto máximo de 200.000 caracteres para envío a Gemini. Reduce los archivos seleccionados o divide el material.',
+  NO_RELEVANT_CONTEXT: 'No encontramos fragmentos del material extenso que coincidan con los términos de tus instrucciones. Ajusta las palabras clave o usa cobertura global del material.',
   MISSING_KEY: 'Configura una clave de Gemini antes de generar.',
   SECURE_STORAGE_UNAVAILABLE: 'No se pudo acceder al almacenamiento seguro de claves en este equipo.',
   API_KEY_INVALID: 'La clave de Gemini no es válida.',
@@ -73,7 +75,7 @@ const NATIVE_NOTIFICATIONS = {
   SAVE_COMPLETE: 'Archivo H5P guardado.'
 };
 
-function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, generate = generateQuestionsFromChunk, WorkerClass = Worker, fileSystem = fs, notify = () => {}, editor = null }) {
+function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, generate = generateQuestionsFromChunk, WorkerClass = Worker, RagWorkerClass = Worker, ragOptions = null, fileSystem = fs, notify = () => {}, editor = null }) {
   const sessions = new WeakMap();
   editor?.onSessionInvalidated?.((editorSession, reason) => {
     const winSession = sessions.get(editorSession.sender);
@@ -128,6 +130,50 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       });
     } finally { await worker.terminate(); session.worker = null; }
   }
+  function prepareContextSelection(documents, request) {
+    const serializedDocs = documents.map(doc => ({
+      name: doc.name,
+      fileName: doc.fileName || doc.name,
+      extension: doc.extension || '',
+      fullText: typeof doc.fullText === 'string' ? doc.fullText : doc.text,
+      numPages: Number.isInteger(doc.numPages) ? doc.numPages : null,
+      sections: Array.isArray(doc.sections) ? doc.sections : []
+    }));
+    const options = {
+      ...(ragOptions && typeof ragOptions === 'object' ? ragOptions : {}),
+      instructions: request.instructions,
+      contextMode: request.contextMode === 'global-stratified' ? 'global-stratified' : 'auto'
+    };
+    const totalChars = computeTotalRawChars(serializedDocs);
+    const workerThreshold = Number.isInteger(options.directFullThreshold)
+      ? options.directFullThreshold
+      : RAG_LIMITS.DIRECT_FULL_THRESHOLD;
+    const useWorker = totalChars > workerThreshold || options.contextMode === 'global-stratified';
+    return { serializedDocs, options, useWorker };
+  }
+  async function runContextSelectionWorker(serializedDocs, options, session) {
+    const worker = new RagWorkerClass(path.join(__dirname, '../../backend/ragWorker.js'), {
+      workerData: { documents: serializedDocs, options }
+    });
+    session.worker = worker;
+    try {
+      const value = await new Promise((resolve, reject) => {
+        let done = false;
+        const finish = (error, result) => { if (done) return; done = true; clearTimeout(timer); error ? reject(error) : resolve(result); };
+        const timer = setTimeout(() => finish(new Error('GENERATION_TIMEOUT')), 30000);
+        worker.once('message', msg => msg && typeof msg === 'object' ? finish(null, msg) : finish(new Error('GENERATION_FAILED')));
+        worker.once('error', () => finish(new Error('GENERATION_FAILED')));
+        worker.once('exit', () => finish(new Error('GENERATION_FAILED')));
+      });
+      if (value?.status === 'ok' && value.evidenceBuild && !(value.evidenceBuild.validIds instanceof Set)) {
+        value.evidenceBuild.validIds = new Set(Array.isArray(value.evidenceBuild.validIds) ? value.evidenceBuild.validIds : []);
+      }
+      return value;
+    } finally {
+      await Promise.resolve(worker.terminate()).catch(() => {});
+      if (session.worker === worker) session.worker = null;
+    }
+  }
   async function generateH5P(request, event) {
     const sender = event.sender;
     const session = sessionFor(sender);
@@ -148,9 +194,6 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
     }
     const documents = request.documentIds.map(id => inspection.getDocument(sender, id));
     if (documents.some(doc => !doc)) return fail('DOCUMENT_NOT_FOUND');
-    const source = documents.map(doc => doc.text).join('\n\n');
-    if (source.length > MAX_SOURCE_CHARS) return fail('SOURCE_TOO_LARGE');
-    const evidenceBuild = buildEvidenceMapFromDocuments(documents, { mode: 'full-context' });
     session.busy = true;
     if (useEditorialRoute) editor.setSessionBusy(sender, request.sessionId, true);
     const requestAbort = new AbortController();
@@ -159,10 +202,30 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       let key;
       try { key = storage.getApiKey(); } catch { return fail('SECURE_STORAGE_UNAVAILABLE'); }
       if (!key) return fail('MISSING_KEY');
+
+      const preparedContext = prepareContextSelection(documents, request);
+      const selection = preparedContext.useWorker
+        ? await runContextSelectionWorker(preparedContext.serializedDocs, preparedContext.options, session)
+        : selectContextForGeneration(preparedContext.serializedDocs, preparedContext.options);
+      if (requestAbort.signal.aborted && !session.closed) return fail('GENERATION_CANCELLED');
+      if (session.closed || sender.isDestroyed() || request.documentIds.some((id, i) => inspection.getDocument(sender, id) !== documents[i])) return fail('DOCUMENT_NOT_FOUND');
+      if (selection?.status === 'insufficient_match') {
+        return { ...fail('NO_RELEVANT_CONTEXT'), contextSummary: selection.summary || null };
+      }
+      if (selection?.status !== 'ok' || !selection.evidenceBuild) {
+        return fail('GENERATION_FAILED');
+      }
+      const evidenceBuild = selection.evidenceBuild;
+      const contextSummary = selection.summary || null;
+      if (evidenceBuild.rawChars > MAX_SOURCE_CHARS || evidenceBuild.formattedContext.length > MAX_EVIDENCE_CONTEXT_CHARS) {
+        return fail('SOURCE_TOO_LARGE');
+      }
+
       const items = await generate(evidenceBuild.formattedContext, key, request.instructions, request.questionCount, {
         signal: AbortSignal.any([session.abort.signal, requestAbort.signal]),
         activityType: activityConfig.workerType,
-        validEvidenceIds: evidenceBuild.validIds
+        validEvidenceIds: evidenceBuild.validIds,
+        contextMode: selection.mode
       });
       if (requestAbort.signal.aborted && !session.closed) return fail('GENERATION_CANCELLED');
       if (session.closed || sender.isDestroyed() || request.documentIds.some((id, i) => inspection.getDocument(sender, id) !== documents[i])) return fail('DOCUMENT_NOT_FOUND');
@@ -209,7 +272,8 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
           issues: saved.issues,
           evidenceWarnings: saved.evidenceWarnings,
           source: saved.source,
-          questionCount: saved.activity.items.length
+          questionCount: saved.activity.items.length,
+          contextSummary
         };
       }
       // Para formatos directos (previos a H5P-46), extrae la trazabilidad de solo lectura
@@ -240,7 +304,7 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       session.package = { id: packageId, bytes, h5pType: activityConfig.projectLabel, sourceFiles };
       const traceability = buildReadOnlyTraceability(activityConfig.workerType, packageItems, evidenceByIndex, evidenceBuild.evidence);
       sendNativeNotification(event, NATIVE_NOTIFICATIONS.GENERATION_READY);
-      return { status: 'ok', kind: 'package', packageId, questionCount: packageItems.length, traceability };
+      return { status: 'ok', kind: 'package', packageId, questionCount: packageItems.length, traceability, contextSummary };
     } catch (error) {
       if (requestAbort.signal.aborted && !session.closed) return fail('GENERATION_CANCELLED');
       const code = ['API_KEY_INVALID', 'API_ACCESS_DENIED', 'MODEL_UNAVAILABLE', 'QUOTA', 'INVALID_RESPONSE', 'NETWORK_ERROR', 'SERVICE_UNAVAILABLE', 'API_REQUEST_FAILED', 'GENERATION_TIMEOUT', 'GENERATION_CANCELLED'].includes(error?.message) ? error.message : 'GENERATION_FAILED';

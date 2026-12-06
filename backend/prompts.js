@@ -11,6 +11,8 @@ const EVIDENCE_GROUNDING_INSTRUCTION = `El material de referencia está dividido
 En cada elemento generado incluye "evidenciaIds" con entre 1 y 3 identificadores exactos (por ejemplo ["E1", "E3"]) correspondientes a los fragmentos que realmente respaldan el enunciado, la respuesta correcta y la retroalimentación o explicación.
 Usa ÚNICAMENTE identificadores [E#] presentes en el material suministrado. No inventes identificadores, números de página, citas textuales ni porcentajes de confianza.`;
 
+const RAG_CONTEXT_INSTRUCTION = `El material suministrado corresponde a una selección acotada de fragmentos recuperados o muestreados del corpus original. Fundamenta cada elemento exclusivamente en estos fragmentos y no asumas ni extrapoles contenido no presente aquí.`;
+
 const SYSTEM_INSTRUCTION = `Eres especialista en didáctica universitaria y evaluación formativa.
 Diseña preguntas conceptuales en español con cuatro alternativas diferentes, una sola correcta y distractores plausibles. Incluye una retroalimentación formativa para cada pregunta que explique por qué la respuesta correcta lo es, fundamentada en el material. Evita preguntas triviales, ambiguas o cuya respuesta no esté fundamentada en el material.
 Para una dificultad intermedia o avanzada, prioriza la aplicación, comparación o inferencia basada en el material frente a la repetición literal de definiciones. Usa situaciones breves cuando ayuden a razonar sin introducir hechos externos necesarios para responder.
@@ -253,37 +255,51 @@ function isValidActivityCount(rawType, count) {
   return Number.isInteger(count) && count >= spec.minCount && count <= spec.maxCount;
 }
 
-function buildQuestionPrompt({ text, instructions, count, hasEvidenceMarkers = false }) {
-  const systemText = hasEvidenceMarkers
+function buildQuestionPrompt({ text, instructions, count, hasEvidenceMarkers = false, contextMode = 'full-context' }) {
+  const isRetrieved = contextMode === 'rag-bm25';
+  let systemText = hasEvidenceMarkers
     ? `${SYSTEM_INSTRUCTION.replace('No agregues campos al esquema.', 'Incluye también "evidenciaIds" conforme al esquema y no agregues otros campos.')}\n${EVIDENCE_GROUNDING_INSTRUCTION}`
     : SYSTEM_INSTRUCTION;
+  if (isRetrieved) {
+    systemText = `${systemText}\n${RAG_CONTEXT_INSTRUCTION}`;
+  }
+  const materialPrefix = isRetrieved
+    ? 'Fragmentos seleccionados del material de referencia (cadena JSON)'
+    : 'Material de referencia completo (cadena JSON)';
   return {
     systemInstruction: { parts: [{ text: systemText }] },
     contents: [{ role: 'user', parts: [
       { text: `Cantidad de preguntas solicitada: ${count}.` },
       { text: `Directrices pedagógicas del docente (cadena JSON): ${JSON.stringify(instructions)}` },
-      { text: `Material de referencia completo (cadena JSON): ${JSON.stringify(text)}` }
+      { text: `${materialPrefix}: ${JSON.stringify(text)}` }
     ] }]
   };
 }
 
-function buildActivityPrompt({ activityType = 'questionset', text, instructions, count, hasEvidenceMarkers = false }) {
+function buildActivityPrompt({ activityType = 'questionset', text, instructions, count, hasEvidenceMarkers = false, contextMode = 'full-context' }) {
   const canonical = resolveActivityType(activityType);
   if (!canonical) throw new Error('INVALID_ARGUMENT');
   if (canonical === 'questionset' || canonical === 'multichoice') {
-    return buildQuestionPrompt({ text, instructions, count, hasEvidenceMarkers });
+    return buildQuestionPrompt({ text, instructions, count, hasEvidenceMarkers, contextMode });
   }
   const spec = ACTIVITY_SPECS[canonical];
   const unit = count === 1 ? spec.unitSingular : spec.unitPlural;
-  const systemText = hasEvidenceMarkers
+  const isRetrieved = contextMode === 'rag-bm25';
+  let systemText = hasEvidenceMarkers
     ? `${FORMAT_INSTRUCTIONS[canonical]}\n${EVIDENCE_GROUNDING_INSTRUCTION}`
     : FORMAT_INSTRUCTIONS[canonical];
+  if (isRetrieved) {
+    systemText = `${systemText}\n${RAG_CONTEXT_INSTRUCTION}`;
+  }
+  const materialPrefix = isRetrieved
+    ? 'Fragmentos seleccionados del material de referencia (cadena JSON)'
+    : 'Material de referencia completo (cadena JSON)';
   return {
     systemInstruction: { parts: [{ text: systemText }] },
     contents: [{ role: 'user', parts: [
       { text: `Formato H5P solicitado: ${spec.label}. Cantidad exacta de ${unit} solicitada: ${count}.` },
       { text: `Directrices pedagógicas del docente (cadena JSON): ${JSON.stringify(instructions)}` },
-      { text: `Material de referencia completo (cadena JSON): ${JSON.stringify(text)}` }
+      { text: `${materialPrefix}: ${JSON.stringify(text)}` }
     ] }]
   };
 }
@@ -293,6 +309,7 @@ module.exports = {
   ACTIVITY_PROMPT_VERSION,
   EVIDENCE_PROMPT_VERSION,
   EVIDENCE_GROUNDING_INSTRUCTION,
+  RAG_CONTEXT_INSTRUCTION,
   ACTIVITY_SPECS,
   LEGACY_ACTIVITY_ALIASES,
   resolveActivityType,

@@ -666,6 +666,8 @@ module.exports = {
   TARGET_FRAGMENT_CHARS,
   sanitizeDocumentName,
   sanitizeSection,
+  normalizeDocumentSections,
+  splitSectionIntoFragments,
   buildEvidenceMapFromDocuments,
   buildEvidenceMapFromChunks,
   compactEvidenceCatalogForStorage,

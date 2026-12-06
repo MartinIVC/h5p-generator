@@ -280,7 +280,14 @@ async function generateQuestionsFromChunk(text, apiKey, instructions = '', count
       !isValidActivityCount(canonicalType, count) || typeof instructions !== 'string' || instructions.length > 10000) {
     throw new Error('INVALID_ARGUMENT');
   }
-  const prompt = buildActivityPrompt({ activityType: canonicalType, text, instructions, count, hasEvidenceMarkers: withEvidence });
+  const prompt = buildActivityPrompt({
+    activityType: canonicalType,
+    text,
+    instructions,
+    count,
+    hasEvidenceMarkers: withEvidence,
+    contextMode: options.contextMode === 'rag-bm25' ? 'rag-bm25' : 'full-context'
+  });
   const schema = activitySchema(canonicalType, count, { withEvidence });
   // Un presupuesto total para solicitudes y esperas; navegar/cerrar cancela todo.
   const signal = AbortSignal.any([options.signal || new AbortController().signal, AbortSignal.timeout(90000)]);
