@@ -21,15 +21,15 @@ Implementación y evaluación de [H5P-37](https://h5p-rag-generator.atlassian.ne
 | `.md` | Decodificador UTF/Win-1252 + encabezados ATX | `null` | Real (encabezado `#`) | Sí | Visor de texto `<pre>` + banner de extracto |
 | `.xlsx`, `.xls` | `xlsx@0.18.5` (`SheetNames`) | `null` | Real (`Hoja: <nombre>`) | Sí | Visor de contexto extraído (fragmento citado + fragmentos vecinos de la misma hoja/documento) |
 | `.pptx`, `.odp` | `officeparser@8.3.0` (AST `slide`) | `null` | Real (`Diapositiva N`) | Sí | Visor de contexto extraído (fragmento citado + fragmentos vecinos) |
-| `.ods` | `officeparser@8.3.0` (AST `sheet`) | `null` | Real (`Hoja: <nombre>`) | Sí | Visor de contexto extraído |
-| `.odt` | `officeparser@8.3.0` (AST `heading`) | `null` | Real (si hay encabezados) | Sí | Visor de contexto extraído |
+| `.ods` | `officeparser@8.3.0` (AST `sheet`) | `null` | Real (`Hoja: <nombre>`) | Sí | Visor de contexto extraído (fragmento citado + fragmentos vecinos) |
+| `.odt` | `officeparser@8.3.0` | `null` | `null` | Sí | Visor de contexto extraído (fragmento citado + fragmentos vecinos) |
 | `.txt`, `.csv` | Decodificador UTF/Win-1252 | `null` | `null` | Sí | Visor de texto `<pre>` + banner de extracto |
 | `.docx`, `.doc`, `.rtf` | `mammoth` / `word-extractor` / `officeparser` | `null` | `null` | Sí | Visor de contexto extraído (fragmento citado + fragmentos vecinos) |
 | Cualquier archivo no cargado en sesión (borrador/proyecto reabierto) | Catálogo persistido en `editorial/` | Conservado (`number \| null`) | Conservado (`string \| null`) | Conservado | Visor de contexto guardado con aviso explícito *«Archivo original no cargado en esta sesión»* |
 
 ## 2. Evaluación con material sintético multi-documento (CA-7)
 
-Se diseñó y ejecutó un corpus sintético universitario compuesto por cuatro fuentes simultáneas (`metodologia.pdf` de 2 páginas, `didactica.md` con encabezados, `estadistica.txt` sin paginación y `datos.xlsx` con hoja `Resultados`), probado en `backend/tests/h5p37-synthetic-eval.test.js` y `backend/tests/h5p37-metadata-evidence.test.js`.
+Se diseñó y ejecutó un corpus sintético universitario compuesto por cuatro fuentes simultáneas (`metodologia.pdf` de 2 páginas, `didactica.md` con encabezados, `estadistica.txt` sin paginación y `datos.xlsx` con hoja `Resultados`) mediante respuestas simuladas de Gemini, probado de forma determinista en `backend/tests/h5p37-synthetic-eval.test.js` y `backend/tests/h5p37-metadata-evidence.test.js` (junto con diapositivas reales `.pptx`).
 
 ### 2.1 Resultados observados
 
@@ -49,17 +49,18 @@ Se diseñó y ejecutó un corpus sintético universitario compuesto por cuatro f
 ### 2.2 Limitaciones registradas
 
 - **Sin verificación semántica automática:** la existencia de `evidenciaIds` facilita la auditoría humana, pero no sustituye la lectura docente ni demuestra por sí sola mejora pedagógica.
-- **Sin OCR ni paginación inferida:** PDFs escaneados como imagen continúan rechazándose en ingesta; formatos sin paginación fija (`.docx`, `.doc`, `.txt`, `.csv`, `.rtf`, `.md`, `.xlsx`) muestran `section` (si existe) y rango de caracteres (`startOffset–endOffset`), nunca páginas inventadas.
+- **Evaluación automatizada con LLM simulado:** las pruebas de `h5p37-synthetic-eval.test.js` y `test:packaged` verifican el contrato, la UI y el caso de contradicción semántica de forma determinista con respuestas simuladas; la calidad real de las citas devueltas por Gemini en cada documento particular sigue requiriendo revisión docente antes de publicar.
+- **Sin OCR ni paginación inferida:** PDFs escaneados como imagen continúan rechazándose en ingesta; formatos sin paginación fija (`.docx`, `.doc`, `.odt`, `.txt`, `.csv`, `.rtf`, `.md`, `.xlsx`, `.xls`, `.ods`, `.pptx`, `.odp`) muestran `section` (cuando el parser la determina) y rango de caracteres (`startOffset–endOffset`), nunca páginas inventadas.
 - **Límite de almacenamiento local del catálogo:** cada archivo editorial en `userData/editorial/` conserva el tope total de `1 MiB` (`0600`), con un presupuesto específico de `450 KiB` / `300` fragmentos / `1.200` caracteres por extracto para `activity.evidence`. Si un corpus excepcional excede ese límite, se priorizan siempre los fragmentos referenciados y se indica `poolTruncated: true`.
-- **Coordinación pendiente con `H5P-31` y `H5P-46`:** la interfaz `buildEvidenceMapFromChunks` ya está probada para recibir fragmentos BM25 de `H5P-31`, y los 9 formatos H5P que hoy muestran trazabilidad de solo lectura en Paso 2 heredarán edición y persistencia de evidencia en `H5P-46`.
+- **Coordinación pendiente con `H5P-31` y `H5P-46`:** la interfaz `buildEvidenceMapFromChunks` ya está probada para recibir fragmentos BM25 de `H5P-31`, y los 9 formatos H5P que hoy muestran trazabilidad de solo lectura en Paso 2 heredarán edición y persistencia de evidencia en `H5P-46` (junto con la regeneración individual por elemento).
 
 ## 3. Verificación ejecutada
 
-1. **Suite automatizada Node (`cd backend && npm test`):** todas las pruebas aprobadas (`0` fallos), incluyendo:
-   - `backend/tests/h5p37-metadata-evidence.test.js` (PDF multipágina, MD, XLSX, TXT, contexto completo, RAG BM25, compactación y detección de referencias inválidas).
+1. **Suite automatizada Node (`cd backend && npm test`):** `146/146` pruebas aprobadas (`0` fallos, 7 suites), incluyendo todas las pruebas de `H5P-20` y:
+   - `backend/tests/h5p37-metadata-evidence.test.js` (PDF multipágina, MD, XLSX, PPTX real, TXT, contexto completo, RAG BM25, compactación y detección de referencias inválidas).
    - `backend/tests/h5p37-llm-validation.test.js` (`activitySchema` con `evidenciaIds` en los 12 formatos, rechazo de `E99`/`E404`, reintento correctivo y deduplicación).
    - `backend/tests/h5p37-editor-storage-export.test.js` (preservación/invalidación selectiva al editar/reordenar/añadir, persistencia `0600`, recuperación sin `.h5p` y exclusión total en `academic_store.json`, copias v1 y `.h5p`).
    - `backend/tests/h5p37-renderer-evidence.test.js` (renderizado de evidencia, incertidumbre, archivo ausente, resumen Paso 2 y contratos IPC `setItemEvidence`/`confirmItemEvidence`).
    - `backend/tests/h5p37-synthetic-eval.test.js` (evaluación multi-documento y límite semántico CA-7).
 2. **Empaquetado Linux (`npm run package:linux --prefix frontend`):** `dist/h5p-generator-linux-x64` generado incluyendo `backend/evidence.js` y `frontend/js/editor/editorEvidence.js`.
-3. **Integración empaquetada Electron (`npm run test:packaged --prefix frontend`):** `PASS` (código `0`) comprobando PDF multipágina con salto directo a `Página 2 / 2`, reasignación por modal, recarga sin archivo original con visor de contexto guardado, confirmación ante evidencia pendiente, trazabilidad Paso 2 en `Flashcards`, `.h5p` limpio sin extractos ni IDs, ventana `840 × 600` y contraste WCAG AA >= 4,5:1 en temas claro y oscuro.
+3. **Integración empaquetada Electron (`npm run test:packaged --prefix frontend`):** `PASS` (código `0`) comprobando layout de 3 columnas en escritorio (`Preguntas` | `Pregunta` | `Fuentes`), PDF multipágina con salto directo a `Página 2 / 2`, reasignación por modal, recarga sin archivo original con visor de contexto guardado, confirmación ante evidencia pendiente, trazabilidad Paso 2 en `Flashcards`, `.h5p` limpio sin extractos ni IDs, ventana `840 × 600` y contraste WCAG AA >= 4,5:1 en temas claro y oscuro.
