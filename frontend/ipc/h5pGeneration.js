@@ -14,7 +14,7 @@ const EDITABLE_TYPES = new Set(['questionset', 'multichoice', 'truefalse']);
 
 const messages = {
   DOCUMENT_NOT_FOUND: 'Los documentos ya no están disponibles. Vuelve a seleccionarlos.',
-  SOURCE_TOO_LARGE: 'El texto de los documentos supera el límite para una generación.',
+  SOURCE_TOO_LARGE: 'El texto combinado de los documentos supera el presupuesto máximo de 200.000 caracteres para envío directo a Gemini. Reduce los archivos seleccionados o divide el material.',
   MISSING_KEY: 'Configura una clave de Gemini antes de generar.',
   SECURE_STORAGE_UNAVAILABLE: 'No se pudo acceder al almacenamiento seguro de claves en este equipo.',
   API_KEY_INVALID: 'La clave de Gemini no es válida.',
