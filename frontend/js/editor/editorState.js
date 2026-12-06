@@ -108,10 +108,54 @@
     return ISSUE_MESSAGES[issue.field]?.[issue.code] || 'Revisa este campo antes de exportar.';
   }
 
+  function computeLocalEvidenceWarnings(activity) {
+    if (!activity || !Array.isArray(activity.items)) return [];
+    const evidence = activity.evidence;
+    if (!evidence || !Array.isArray(evidence.fragments) || evidence.fragments.length === 0) {
+      return [{ code: 'NO_EVIDENCE_CATALOG' }];
+    }
+    const known = new Set(evidence.fragments.map(frag => frag.id));
+    const warnings = [];
+    for (const item of activity.items) {
+      const ids = Array.isArray(item.evidenceIds) ? item.evidenceIds : [];
+      const validIds = ids.filter(id => known.has(id));
+      const invalidIds = ids.filter(id => !known.has(id));
+      if (invalidIds.length > 0) {
+        warnings.push({ itemId: item.id, code: 'INVALID_REFERENCE', invalidIds });
+      }
+      if (validIds.length === 0) {
+        warnings.push({ itemId: item.id, code: 'INSUFFICIENT_EVIDENCE' });
+      } else if (item.evidenceStatus === 'needs_review') {
+        warnings.push({ itemId: item.id, code: 'NEEDS_REVIEW' });
+      }
+    }
+    return warnings;
+  }
+
+  function getActionableEvidenceWarnings(warnings) {
+    if (!Array.isArray(warnings)) return [];
+    return warnings.filter(w => w && w.code !== 'NO_EVIDENCE_CATALOG');
+  }
+
+  function getItemEvidenceWarnings(warnings, itemId) {
+    if (!Array.isArray(warnings) || !itemId) return [];
+    return warnings.filter(w => w && w.itemId === itemId);
+  }
+
+  function markItemEvidenceEdited(item, hasCatalog) {
+    if (!item) return;
+    if (Array.isArray(item.evidenceIds) && item.evidenceIds.length > 0) {
+      item.evidenceStatus = 'needs_review';
+    } else if (hasCatalog) {
+      item.evidenceStatus = 'insufficient';
+    }
+  }
+
   function applyOptimisticOperation(activity, operation) {
     if (!activity || !operation) return { activity, changed: false };
     const next = cloneValue(activity);
     let changed = false;
+    const hasCatalog = Boolean(next.evidence && Array.isArray(next.evidence.fragments));
 
     if (operation.type === 'setTitle') {
       if (next.title !== operation.title) {
@@ -128,6 +172,7 @@
           if (item[operation.field] !== operation.text) {
             item[operation.field] = operation.text;
             delete item.reviewed;
+            markItemEvidenceEdited(item, hasCatalog);
             changed = true;
           }
           break;
@@ -136,6 +181,7 @@
           if (opt && opt.text !== operation.text) {
             opt.text = operation.text;
             delete item.reviewed;
+            markItemEvidenceEdited(item, hasCatalog);
             changed = true;
           }
           break;
@@ -144,6 +190,7 @@
           if (item.correctOptionId !== operation.optionId) {
             item.correctOptionId = operation.optionId;
             delete item.reviewed;
+            markItemEvidenceEdited(item, hasCatalog);
             changed = true;
           }
           break;
@@ -151,11 +198,30 @@
           if (item.isTrue !== operation.value) {
             item.isTrue = operation.value;
             delete item.reviewed;
+            markItemEvidenceEdited(item, hasCatalog);
             changed = true;
           }
           break;
         case 'markItemReviewed':
           item.reviewed = Boolean(operation.reviewed);
+          break;
+        case 'setItemEvidence': {
+          const nextIds = Array.isArray(operation.evidenceIds) ? [...operation.evidenceIds] : [];
+          const nextStatus = nextIds.length > 0 ? 'linked' : 'insufficient';
+          const prevIds = Array.isArray(item.evidenceIds) ? item.evidenceIds : [];
+          const idsChanged = prevIds.length !== nextIds.length || prevIds.some((id, i) => id !== nextIds[i]);
+          if (idsChanged || item.evidenceStatus !== nextStatus) {
+            item.evidenceIds = nextIds;
+            item.evidenceStatus = nextStatus;
+            changed = true;
+          }
+          break;
+        }
+        case 'confirmItemEvidence':
+          if (Array.isArray(item.evidenceIds) && item.evidenceIds.length > 0 && item.evidenceStatus !== 'linked') {
+            item.evidenceStatus = 'linked';
+            changed = true;
+          }
           break;
         case 'moveItem': {
           const targetIndex = operation.index;
@@ -182,6 +248,12 @@
     const issues = Array.isArray(sessionDto?.issues)
       ? cloneValue(sessionDto.issues)
       : computeLocalIssues(activity);
+    const evidenceWarnings = Array.isArray(sessionDto?.evidenceWarnings)
+      ? cloneValue(sessionDto.evidenceWarnings)
+      : computeLocalEvidenceWarnings(activity);
+    const liveSourceNames = sessionDto?.liveSourceNames instanceof Set
+      ? new Set(sessionDto.liveSourceNames)
+      : new Set(Array.isArray(sessionDto?.liveSourceNames) ? sessionDto.liveSourceNames : []);
     const firstItemId = activity?.items?.[0]?.id || null;
     return {
       sessionId: sessionDto?.sessionId || null,
@@ -194,6 +266,8 @@
       activity,
       serverRevision: activity?.revision || 0,
       issues,
+      evidenceWarnings,
+      liveSourceNames,
       activeItemId: firstItemId,
       isCompact: false,
       saveState: 'saved',
@@ -293,6 +367,9 @@
     normalizeEditableTitle,
     optionTextKey,
     computeLocalIssues,
+    computeLocalEvidenceWarnings,
+    getActionableEvidenceWarnings,
+    getItemEvidenceWarnings,
     getIssueMessage,
     applyOptimisticOperation,
     createEditorState,

@@ -36,7 +36,8 @@ const validGeminiPayload = (pregunta = '¿Qué es H5P?') => ({
           pregunta,
           opciones: ['Un paquete interactivo HTML5', 'Un motor de base de datos', 'Un sistema operativo', 'Un cable de red'],
           respuestaCorrecta: 'Un paquete interactivo HTML5',
-          retroalimentacion: 'El apunte define H5P como el estándar HTML5 Package para actividades interactivas.'
+          retroalimentacion: 'El apunte define H5P como el estándar HTML5 Package para actividades interactivas.',
+          evidenciaIds: ['E1']
         }])
       }]
     }

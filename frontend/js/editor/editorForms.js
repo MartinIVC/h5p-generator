@@ -14,6 +14,20 @@
     throw new Error('H5PEditorState no está cargado.');
   }
 
+  function getEvidenceApi() {
+    if (root && root.H5PEditorEvidence) return root.H5PEditorEvidence;
+    if (typeof require === 'function') return require('./editorEvidence');
+    return null;
+  }
+
+  function computeEvidenceSlotKey(state, item, locked) {
+    if (!item) return '';
+    const hasCat = Boolean(state?.activity?.evidence?.fragments?.length);
+    const ids = Array.isArray(item.evidenceIds) ? item.evidenceIds.join(',') : '';
+    const live = state?.liveSourceNames instanceof Set ? Array.from(state.liveSourceNames).sort().join('|') : '';
+    return `${item.id}|${hasCat ? 1 : 0}|${item.evidenceStatus || ''}|${ids}|${locked ? 1 : 0}|${live}`;
+  }
+
   function escapeHtml(value) {
     if (root && typeof root.uiEscapeHtml === 'function') return root.uiEscapeHtml(value);
     if (value === null || value === undefined) return '';
@@ -297,12 +311,15 @@
 
     const sidebarItemsHtml = items.map((entry, idx) => {
       const itemIssues = State.getItemIssues(issues, entry.id);
+      const itemEvWarns = State.getItemEvidenceWarnings ? State.getItemEvidenceWarnings(state.evidenceWarnings, entry.id) : [];
       const isActive = idx === activeIndex;
       const badge = itemIssues.length > 0
         ? `<span class="editor-nav-badge is-error" aria-label="${itemIssues.length} ${itemIssues.length === 1 ? 'error' : 'errores'}">!</span>`
-        : entry.reviewed
-          ? '<span class="editor-nav-badge is-reviewed" aria-label="Revisada">✓</span>'
-          : '';
+        : itemEvWarns.length > 0
+          ? '<span class="editor-nav-badge is-evidence-warn" aria-label="Evidencia pendiente de revisión">?</span>'
+          : entry.reviewed
+            ? '<span class="editor-nav-badge is-reviewed" aria-label="Revisada">✓</span>'
+            : '';
       return `
         <li class="editor-question-nav-item">
           <button
@@ -323,7 +340,10 @@
 
     const selectOptionsHtml = items.map((entry, idx) => {
       const itemIssues = State.getItemIssues(issues, entry.id);
-      const suffix = itemIssues.length > 0 ? ' · Pendiente' : (entry.reviewed ? ' · Revisada' : '');
+      const itemEvWarns = State.getItemEvidenceWarnings ? State.getItemEvidenceWarnings(state.evidenceWarnings, entry.id) : [];
+      const suffix = itemIssues.length > 0
+        ? ' · Pendiente'
+        : (itemEvWarns.length > 0 ? ' · Evidencia pendiente' : (entry.reviewed ? ' · Revisada' : ''));
       return `<option value="${escapeHtml(entry.id)}"${idx === activeIndex ? ' selected' : ''}>${idx + 1}. ${escapeHtml(truncateLabel(entry.question, 42))}${suffix}</option>`;
     }).join('');
 
@@ -399,6 +419,16 @@
     const formHtml = isTrueFalse
       ? renderTrueFalseFormHtml(state, activeItem, fieldsLocked)
       : renderChoiceFormHtml(state, activeItem, fieldsLocked);
+    const Evidence = getEvidenceApi();
+    const evidenceHtml = Evidence ? Evidence.renderEvidenceSectionHtml(state, activeItem, fieldsLocked) : '';
+    const evidenceKey = computeEvidenceSlotKey(state, activeItem, fieldsLocked);
+    const actionableEvWarns = State.getActionableEvidenceWarnings ? State.getActionableEvidenceWarnings(state.evidenceWarnings) : [];
+    const hasEvidenceCatalog = Boolean(activity.evidence && Array.isArray(activity.evidence.fragments) && activity.evidence.fragments.length > 0);
+    const evidencePillText = !hasEvidenceCatalog
+      ? ''
+      : actionableEvWarns.length === 0
+        ? 'Evidencia vinculada'
+        : (actionableEvWarns.length === 1 ? '1 evidencia pendiente' : `${actionableEvWarns.length} evidencias pendientes`);
 
     const itemToolbarHtml = isQuestionSet ? `
       <div class="editor-item-toolbar">
@@ -439,6 +469,7 @@
             <div class="editor-header-pills">
               <span class="editor-type-pill">${escapeHtml(State.formatActivityTypeLabel(activity.activityType))}</span>
               <span class="editor-save-pill" id="editor-save-pill" data-save-state="${escapeHtml(saveBadge.tone)}" role="status" aria-live="polite">${escapeHtml(saveBadge.text)}</span>
+              ${hasEvidenceCatalog ? `<span class="editor-evidence-summary-pill" id="editor-evidence-pill" data-evidence-warn="${actionableEvWarns.length > 0 ? 'true' : 'false'}">${escapeHtml(evidencePillText)}</span>` : ''}
               ${isQuestionSet ? `<span class="editor-reviewed-pill" id="editor-reviewed-pill">${reviewedCount} de ${items.length} marcadas</span>` : ''}
             </div>
           </div>
@@ -477,12 +508,15 @@
 
         ${isQuestionSet ? navParts.compactHtml : ''}
 
-        <div class="editor-workspace-body${isQuestionSet ? ' has-sidebar' : ''}">
+        <div class="editor-workspace-body${isQuestionSet ? ' has-sidebar' : ''} has-sources">
           ${isQuestionSet ? navParts.sidebarHtml : ''}
           <div class="editor-form-card" id="editor-form-card">
             ${itemToolbarHtml}
             ${formHtml}
           </div>
+          <aside class="editor-sources-sidebar" id="editor-evidence-slot" data-evidence-key="${escapeHtml(evidenceKey)}" aria-label="Fuentes y evidencia documental">
+            ${evidenceHtml}
+          </aside>
         </div>
 
         <div id="editor-progress-banner" class="generation-progress-banner${state.exportState === 'preparing' ? '' : ' hidden'}" role="status" aria-live="polite" aria-atomic="true" aria-hidden="${state.exportState === 'preparing' ? 'false' : 'true'}">
@@ -613,6 +647,27 @@
       reviewedPill.textContent = `${State.getReviewedCount(activity)} de ${activity.items.length} marcadas`;
     }
 
+    // Evidence summary pill & active item evidence section (only rerendered when evidence state changes)
+    const isExportedEarly = state.exportState === 'exported' && !state.sessionId;
+    const fieldsLockedEarly = locked || isExportedEarly;
+    const evidencePill = container.querySelector('#editor-evidence-pill');
+    if (evidencePill) {
+      const actionableEv = State.getActionableEvidenceWarnings ? State.getActionableEvidenceWarnings(state.evidenceWarnings) : [];
+      evidencePill.dataset.evidenceWarn = actionableEv.length > 0 ? 'true' : 'false';
+      evidencePill.textContent = actionableEv.length === 0
+        ? 'Evidencia vinculada'
+        : (actionableEv.length === 1 ? '1 evidencia pendiente' : `${actionableEv.length} evidencias pendientes`);
+    }
+    const evidenceSlot = container.querySelector('#editor-evidence-slot');
+    const Evidence = getEvidenceApi();
+    if (evidenceSlot && Evidence && item) {
+      const nextEvKey = computeEvidenceSlotKey(state, item, fieldsLockedEarly);
+      if (evidenceSlot.dataset.evidenceKey !== nextEvKey) {
+        evidenceSlot.dataset.evidenceKey = nextEvKey;
+        evidenceSlot.innerHTML = Evidence.renderEvidenceSectionHtml(state, item, fieldsLockedEarly);
+      }
+    }
+
     // Title counter & error
     const titleCounter = container.querySelector('#editor-title-counter');
     if (titleCounter) titleCounter.textContent = formatCounter(activity.title, limits.title);
@@ -707,6 +762,7 @@
       const selectEl = container.querySelector('#editor-question-select');
       activity.items.forEach((entry, idx) => {
         const itemIssues = State.getItemIssues(issues, entry.id);
+        const itemEvWarns = State.getItemEvidenceWarnings ? State.getItemEvidenceWarnings(state.evidenceWarnings, entry.id) : [];
         const btn = container.querySelector(`.editor-question-nav-btn[data-item-id="${entry.id}"]`);
         if (btn) {
           btn.classList.toggle('has-error', itemIssues.length > 0);
@@ -720,6 +776,12 @@
             b.setAttribute('aria-label', `${itemIssues.length} ${itemIssues.length === 1 ? 'error' : 'errores'}`);
             b.textContent = '!';
             btn.appendChild(b);
+          } else if (itemEvWarns.length > 0) {
+            const b = document.createElement('span');
+            b.className = 'editor-nav-badge is-evidence-warn';
+            b.setAttribute('aria-label', 'Evidencia pendiente de revisión');
+            b.textContent = '?';
+            btn.appendChild(b);
           } else if (entry.reviewed) {
             const b = document.createElement('span');
             b.className = 'editor-nav-badge is-reviewed';
@@ -729,7 +791,9 @@
           }
         }
         if (selectEl && selectEl.options[idx]) {
-          const suffix = itemIssues.length > 0 ? ' · Pendiente' : (entry.reviewed ? ' · Revisada' : '');
+          const suffix = itemIssues.length > 0
+            ? ' · Pendiente'
+            : (itemEvWarns.length > 0 ? ' · Evidencia pendiente' : (entry.reviewed ? ' · Revisada' : ''));
           selectEl.options[idx].textContent = `${idx + 1}. ${truncateLabel(entry.question, 42)}${suffix}`;
         }
       });

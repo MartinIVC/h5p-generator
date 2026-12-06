@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { EDITABLE_TEXT_LIMITS } = require('../../backend/activityValidation');
-const { applyActivityEdits, getActivityIssues } = require('../../backend/editor/activityEdits');
+const { applyActivityEdits, getActivityIssues, getEvidenceWarnings } = require('../../backend/editor/activityEdits');
 
 const MESSAGES = Object.freeze({
   DRAFT_NOT_FOUND: 'El borrador solicitado ya no está disponible.',
@@ -14,6 +14,7 @@ const MESSAGES = Object.freeze({
   ITEM_NOT_FOUND: 'El elemento que intentas modificar ya no existe.',
   ITEM_COUNT: 'No se puede superar el límite ni eliminar el último elemento de la actividad.',
   INVALID_OPERATION: 'La operación de edición solicitada no es válida.',
+  INVALID_EVIDENCE_REF: 'Al menos una referencia de evidencia seleccionada no existe en el material.',
   INVALID_EDITABLE: 'El contenido de la actividad no tiene un formato editable válido.',
   EDITORIAL_UNREADABLE: 'No se pudo leer el contenido editable guardado para este registro.',
   EDITORIAL_VERSION_UNSUPPORTED: 'Este contenido editable fue guardado con una versión no compatible.',
@@ -30,7 +31,7 @@ function fail(code, extra = null) {
 
 function projectActivityDto(activity) {
   if (!activity) return null;
-  return structuredClone({
+  const projected = {
     schemaVersion: activity.schemaVersion,
     activityId: activity.activityId,
     activityType: activity.activityType,
@@ -38,7 +39,9 @@ function projectActivityDto(activity) {
     revision: activity.revision,
     reviewedRevision: activity.reviewedRevision,
     items: activity.items
-  });
+  };
+  if (activity.evidence) projected.evidence = activity.evidence;
+  return structuredClone(projected);
 }
 
 function projectSourceDto(source) {
@@ -138,6 +141,7 @@ function createH5PEditor({ storage }) {
   function buildSessionDto(session) {
     const activity = session.activity ? projectActivityDto(session.activity) : null;
     const issues = session.activity ? getActivityIssues(session.activity) : [];
+    const evidenceWarnings = session.activity ? getEvidenceWarnings(session.activity) : [];
     const dto = {
       status: 'ok',
       sessionId: session.id,
@@ -146,6 +150,7 @@ function createH5PEditor({ storage }) {
       hasContent: Boolean(activity),
       activity,
       issues,
+      evidenceWarnings,
       source: projectSourceDto(session.source),
       limits: { ...EDITABLE_TEXT_LIMITS }
     };
@@ -232,15 +237,17 @@ function createH5PEditor({ storage }) {
     try {
       nextActivity = applyActivityEdits(session.activity, request.operations);
     } catch (error) {
-      if (['ITEM_NOT_FOUND', 'ITEM_COUNT', 'INVALID_OPERATION', 'INVALID_EDITABLE'].includes(error?.code)) {
+      if (['ITEM_NOT_FOUND', 'ITEM_COUNT', 'INVALID_OPERATION', 'INVALID_EVIDENCE_REF', 'INVALID_EDITABLE'].includes(error?.code)) {
         return fail(error.code);
       }
       return fail('INVALID_OPERATION');
     }
 
     let issues;
+    let evidenceWarnings;
     try {
       issues = getActivityIssues(nextActivity);
+      evidenceWarnings = getEvidenceWarnings(nextActivity);
     } catch {
       return fail('INVALID_EDITABLE');
     }
@@ -272,6 +279,7 @@ function createH5PEditor({ storage }) {
       courseId: session.courseId,
       activity: projectActivityDto(nextActivity),
       issues,
+      evidenceWarnings,
       source: projectSourceDto(session.source),
       revisionChanged
     };

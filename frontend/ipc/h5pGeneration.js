@@ -7,6 +7,7 @@ const { Worker } = require('node:worker_threads');
 const { generateQuestionsFromChunk, MAX_SOURCE_CHARS, RESPONSE_REASONS } = require('../../backend/llmClient');
 const { ACTIVITY_SPECS, resolveActivityType, isValidActivityCount } = require('../../backend/prompts');
 const { writeH5PFile } = require('../../backend/h5pPacker');
+const { buildEvidenceMapFromDocuments, buildReadOnlyTraceability } = require('../../backend/evidence');
 const { createEditableActivity, toPackageItems } = require('../../backend/editor/editableActivity');
 const { confirmActivityReview } = require('../../backend/editor/activityEdits');
 
@@ -149,6 +150,7 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
     if (documents.some(doc => !doc)) return fail('DOCUMENT_NOT_FOUND');
     const source = documents.map(doc => doc.text).join('\n\n');
     if (source.length > MAX_SOURCE_CHARS) return fail('SOURCE_TOO_LARGE');
+    const evidenceBuild = buildEvidenceMapFromDocuments(documents, { mode: 'full-context' });
     session.busy = true;
     if (useEditorialRoute) editor.setSessionBusy(sender, request.sessionId, true);
     const requestAbort = new AbortController();
@@ -157,9 +159,10 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       let key;
       try { key = storage.getApiKey(); } catch { return fail('SECURE_STORAGE_UNAVAILABLE'); }
       if (!key) return fail('MISSING_KEY');
-      const items = await generate(source, key, request.instructions, request.questionCount, {
+      const items = await generate(evidenceBuild.formattedContext, key, request.instructions, request.questionCount, {
         signal: AbortSignal.any([session.abort.signal, requestAbort.signal]),
-        activityType: activityConfig.workerType
+        activityType: activityConfig.workerType,
+        validEvidenceIds: evidenceBuild.validIds
       });
       if (requestAbort.signal.aborted && !session.closed) return fail('GENERATION_CANCELLED');
       if (session.closed || sender.isDestroyed() || request.documentIds.some((id, i) => inspection.getDocument(sender, id) !== documents[i])) return fail('DOCUMENT_NOT_FOUND');
@@ -174,7 +177,8 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
           editableActivity = createEditableActivity({
             activityType: activityConfig.workerType,
             title: safeTitle,
-            items
+            items,
+            evidence: evidenceBuild.evidence
           });
         } catch {
           if (!session.closed && !sender.isDestroyed()) sendNativeNotification(event, NATIVE_NOTIFICATIONS.GENERATION_ERROR);
@@ -203,12 +207,28 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
           courseId: saved.courseId,
           activity: saved.activity,
           issues: saved.issues,
+          evidenceWarnings: saved.evidenceWarnings,
           source: saved.source,
           questionCount: saved.activity.items.length
         };
       }
+      // Para formatos directos (previos a H5P-46), extrae la trazabilidad de solo lectura
+      // y elimina evidenciaIds antes de enviar los ítems al worker de empaquetado .h5p.
+      const evidenceByIndex = Array.isArray(items)
+        ? items.map(item => (Array.isArray(item?.evidenciaIds) ? item.evidenciaIds : []))
+        : [];
+      const packageItems = Array.isArray(items)
+        ? items.map(item => {
+          if (!item || typeof item !== 'object' || Array.isArray(item) || !Object.hasOwn(item, 'evidenciaIds')) {
+            return item;
+          }
+          const copy = { ...item };
+          delete copy.evidenciaIds;
+          return copy;
+        })
+        : items;
       let bytes;
-      try { bytes = await buildPackage(items, session, activityConfig.workerType, safeTitle); }
+      try { bytes = await buildPackage(packageItems, session, activityConfig.workerType, safeTitle); }
       catch {
         if (requestAbort.signal.aborted && !session.closed) return fail('GENERATION_CANCELLED');
         if (!session.closed && !sender.isDestroyed()) sendNativeNotification(event, NATIVE_NOTIFICATIONS.GENERATION_ERROR);
@@ -218,8 +238,9 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       if (session.closed || sender.isDestroyed() || request.documentIds.some((id, i) => inspection.getDocument(sender, id) !== documents[i])) return fail('DOCUMENT_NOT_FOUND');
       const packageId = randomUUID();
       session.package = { id: packageId, bytes, h5pType: activityConfig.projectLabel, sourceFiles };
+      const traceability = buildReadOnlyTraceability(activityConfig.workerType, packageItems, evidenceByIndex, evidenceBuild.evidence);
       sendNativeNotification(event, NATIVE_NOTIFICATIONS.GENERATION_READY);
-      return { status: 'ok', kind: 'package', packageId, questionCount: items.length };
+      return { status: 'ok', kind: 'package', packageId, questionCount: packageItems.length, traceability };
     } catch (error) {
       if (requestAbort.signal.aborted && !session.closed) return fail('GENERATION_CANCELLED');
       const code = ['API_KEY_INVALID', 'API_ACCESS_DENIED', 'MODEL_UNAVAILABLE', 'QUOTA', 'INVALID_RESPONSE', 'NETWORK_ERROR', 'SERVICE_UNAVAILABLE', 'API_REQUEST_FAILED', 'GENERATION_TIMEOUT', 'GENERATION_CANCELLED'].includes(error?.message) ? error.message : 'GENERATION_FAILED';

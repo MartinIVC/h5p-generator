@@ -1161,6 +1161,7 @@
             <button type="button" class="btn-secondary btn-cancel-generation" id="btn-cancel-generation">Cancelar</button>
           </div>
           <p id="generation-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="step2-traceability-container" class="step2-traceability-container hidden"></div>
 
           <footer class="upcoming-step-actions selector-footer-actions">
             <button type="button" class="btn-secondary" id="btn-back-to-material">
@@ -1197,6 +1198,7 @@
       const revealSavedButton = document.getElementById('btn-reveal-saved-h5p');
       const openExistingEditorButton = document.getElementById('btn-open-existing-editor');
       const status = document.getElementById('generation-status');
+      const step2TraceabilityEl = document.getElementById('step2-traceability-container');
       const progressBanner = document.getElementById('generation-progress');
       const progressStep = document.getElementById('generation-progress-step');
       const cancelButton = document.getElementById('btn-cancel-generation');
@@ -1214,6 +1216,7 @@
       const quickCountButtons = Array.from(panelSelector.querySelectorAll('.btn-quick-count'));
 
       let packageId = null;
+      let lastTraceability = null;
       let lastSavedProjectId = null;
       let isGenerating = false;
       let generation = null;
@@ -1246,10 +1249,48 @@
 
       const invalidatePreparedPackage = () => {
         packageId = null;
+        lastTraceability = null;
         lastSavedProjectId = null;
         saveButton.classList.add('hidden');
         revealSavedButton?.classList.add('hidden');
+        if (step2TraceabilityEl) {
+          step2TraceabilityEl.innerHTML = '';
+          step2TraceabilityEl.classList.add('hidden');
+        }
       };
+
+      const openSourceFromLoadedFiles = (payload) => {
+        const docName = payload?.fragment?.documentName;
+        if (!docName) return false;
+        const idx = state.files.findIndex(file => file && file.name === docName);
+        if (idx >= 0 && window.previewManager?.open) {
+          window.previewManager.open(state.files, idx, {
+            initialPage: payload.fragment.page,
+            evidenceContext: payload
+          });
+          return true;
+        }
+        return false;
+      };
+
+      step2TraceabilityEl?.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-action="open-step2-evidence-source"]');
+        if (!btn || !lastTraceability?.fragments) return;
+        const evidenceId = btn.dataset.evidenceId;
+        const fragment = lastTraceability.fragments.find(frag => frag.id === evidenceId);
+        if (!fragment) return;
+        const surroundingFragments = window.H5PEditorEvidence?.getSurroundingFragments
+          ? window.H5PEditorEvidence.getSurroundingFragments(lastTraceability.fragments, evidenceId)
+          : [fragment];
+        const payload = {
+          fragment,
+          surroundingFragments,
+          sourceAvailable: state.files.some(file => file && file.name === fragment.documentName)
+        };
+        if (!openSourceFromLoadedFiles(payload)) {
+          window.previewManager?.openEvidenceContext?.(payload);
+        }
+      });
 
       const syncSelectorUI = () => {
         const controlsLocked = isGenerating || isSaving;
@@ -1365,7 +1406,9 @@
         if (topbarTitle) topbarTitle.textContent = 'Revisar y exportar';
         window.editorManager.mountSession(sessionDto, {
           origin: 'wizard',
-          onBack: returnFromEditorToConfig
+          onBack: returnFromEditorToConfig,
+          liveSourceNames: state.files.map(file => file?.name).filter(Boolean),
+          onOpenSource: openSourceFromLoadedFiles
         });
       };
 
@@ -1707,9 +1750,16 @@
             return;
           }
           packageId = result.packageId;
+          lastTraceability = result.traceability || null;
           saveButton.classList.remove('hidden');
+          if (step2TraceabilityEl && lastTraceability && window.H5PEditorEvidence?.renderReadOnlyTraceabilityHtml) {
+            const liveSet = new Set(state.files.map(file => file?.name).filter(Boolean));
+            const html = window.H5PEditorEvidence.renderReadOnlyTraceabilityHtml(lastTraceability, { liveSourceNames: liveSet });
+            step2TraceabilityEl.innerHTML = html;
+            step2TraceabilityEl.classList.toggle('hidden', !html);
+          }
           const unit = result.questionCount === 1 ? selectedCard.unitSingular : selectedCard.unitPlural;
-          showStatus(`${selectedCard.label} preparada con ${result.questionCount} ${unit}. Puedes guardarlo y revisarlo en Lumi. Comprueba las respuestas y explicaciones antes de usarlo con estudiantes.`, 'success');
+          showStatus(`${selectedCard.label} preparada con ${result.questionCount} ${unit}. Puedes revisar su trazabilidad aquí, guardarlo y revisarlo en Lumi. Comprueba las respuestas y explicaciones antes de usarlo con estudiantes.`, 'success');
           focusControl(saveButton);
         } catch {
           if (temporarySessionId) {

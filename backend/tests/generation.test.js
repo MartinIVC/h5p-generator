@@ -87,13 +87,16 @@ test('genera, revisa y guarda H5P QuestionSet con bibliotecas, respuestas válid
   const { generated, prepared } = await generateAndPrepare(mvpRequest);
   assert.equal(generated.status, 'ok');
   assert.equal(generated.kind, 'editable');
-  assert.equal(JSON.stringify(generated).includes('privado'), false);
+  assert.equal(JSON.stringify(generated).includes('clave-privada'), false);
   assert.equal(prepared.status, 'ok');
+  assert.equal(JSON.stringify(prepared).includes('privado'), false);
   assert.equal((await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'actividad' }, { sender: sender() })).code, 'NOT_FOUND');
   const saved = await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'actividad', courseId: course.id }, { sender: owner });
   assert.equal(saved.status, 'ok'); assert.equal(saved.projectSaved, true); assert.equal(projects.length, 1); assert.equal(projects[0].filePath, destination);
+  assert.equal(JSON.stringify(projects).includes('privado'), false);
   const zip = await JSZip.loadAsync(await fs.readFile(destination));
   const meta = JSON.parse(await zip.file('h5p.json').async('string')); const content = JSON.parse(await zip.file('content/content.json').async('string'));
+  assert.equal(JSON.stringify(content).includes('privado'), false);
   assert.equal(meta.mainLibrary, 'H5P.QuestionSet'); assert.equal(content.questions.length, 1);
   assert.equal(content.questions[0].params.question, '<p>¿Qué es &lt;H5P&gt;?</p>');
   assert.equal(content.questions[0].params.answers.filter(answer => answer.correct).length, 1);

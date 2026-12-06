@@ -6,6 +6,7 @@ const { createDocumentInspection } = require('./documentInspection');
 const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
 const EXTENSIONS = new Set(['pdf', 'txt', 'md', 'csv', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'odp', 'odt', 'ods', 'rtf']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EVIDENCE_ID = /^E[1-9]\d{0,3}$/;
 const EDITOR_ITEM_TEXT_FIELDS = new Set(['question', 'feedback', 'statement', 'feedbackOnCorrect', 'feedbackOnIncorrect']);
 
 const errors = {
@@ -110,6 +111,15 @@ function validEditorOperation(op) {
       return objectWithKeys(op, ['type', 'itemId', 'reviewed']) &&
         typeof op.itemId === 'string' && UUID.test(op.itemId) &&
         typeof op.reviewed === 'boolean';
+    case 'setItemEvidence':
+      return objectWithKeys(op, ['type', 'itemId', 'evidenceIds']) &&
+        typeof op.itemId === 'string' && UUID.test(op.itemId) &&
+        Array.isArray(op.evidenceIds) && op.evidenceIds.length <= 5 &&
+        op.evidenceIds.every(id => typeof id === 'string' && EVIDENCE_ID.test(id)) &&
+        new Set(op.evidenceIds).size === op.evidenceIds.length;
+    case 'confirmItemEvidence':
+      return objectWithKeys(op, ['type', 'itemId']) &&
+        typeof op.itemId === 'string' && UUID.test(op.itemId);
     default:
       return false;
   }
