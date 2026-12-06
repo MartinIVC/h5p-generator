@@ -248,7 +248,7 @@ describe('H5P-20: Ingesta de texto completo, metadatos reales y límites explíc
     assert.equal(txtDoc.characterCount, txtDoc.fullText.length);
   });
 
-  it('distingue ingesta extensa (>200.000 caracteres) del presupuesto de Gemini sin truncamiento silencioso', async () => {
+  it('distingue ingesta extensa (>200.000 caracteres) del presupuesto de Gemini activando recuperación híbrida sin truncamiento silencioso', async () => {
     const longText = 'Contenido academico extenso sobre bases de datos. '.repeat(5000).trim(); // > 240.000 chars (< 5 MiB)
     assert.ok(longText.length > MAX_SOURCE_CHARS);
 
@@ -269,11 +269,21 @@ describe('H5P-20: Ingesta de texto completo, metadatos reales y límites explíc
     assert.equal(stored.fullText.length, longText.length);
     assert.equal(stored.characterCount, longText.length);
 
-    let geminiCalled = false;
+    let capturedText = '';
+    let capturedContextMode = '';
     const generation = createH5PGeneration({
       inspection,
       storage: { getApiKey: () => 'AIza-clave-prueba' },
-      generate: async () => { geminiCalled = true; return []; }
+      generate: async (text, _key, _instructions, _count, options) => {
+        capturedText = text;
+        capturedContextMode = options?.contextMode || '';
+        return [{
+          pregunta: '¿Qué describe el material?',
+          opciones: ['Bases de datos', 'Astronomía', 'Botánica', 'Música'],
+          respuestaCorrecta: 'Bases de datos',
+          evidenciaIds: ['E1']
+        }];
+      }
     });
 
     const genResult = await generation.generateH5P(
@@ -286,10 +296,14 @@ describe('H5P-20: Ingesta de texto completo, metadatos reales y límites explíc
       { sender: owner }
     );
 
-    assert.equal(geminiCalled, false);
-    assert.equal(genResult.status, 'error');
-    assert.equal(genResult.code, 'SOURCE_TOO_LARGE');
-    assert.match(genResult.message, /200\.000/);
+    assert.equal(genResult.status, 'ok');
+    assert.equal(capturedContextMode, 'rag-bm25');
+    assert.ok(capturedText.length > 0 && capturedText.length <= MAX_SOURCE_CHARS);
+    assert.equal(genResult.contextSummary.mode, 'rag-bm25');
+    assert.equal(genResult.contextSummary.strategy, 'rag-stratified');
+    assert.equal(genResult.contextSummary.totalChars, longText.length);
+    assert.ok(genResult.contextSummary.selectedChars < longText.length);
+    assert.ok(genResult.contextSummary.formattedChars <= MAX_SOURCE_CHARS);
   });
 
   it('aplica límite de texto por documento (TEXT_TOO_LARGE), límite de 20 documentos y tope de memoria por sesión', async () => {

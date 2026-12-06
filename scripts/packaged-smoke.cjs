@@ -1238,7 +1238,77 @@ async function run() {
   await evaluate('window.editorManager.flush()');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
 
+  // =========================================================================
+  // H5P-31: corpus extenso (>220.000 chars), UX Paso 1/2, NO_RELEVANT_CONTEXT + cobertura global y ragWorker real
+  // =========================================================================
+  await evaluate(`window.coursesManager.startProjectCreation('unassigned')`);
+  await waitFor('!document.getElementById("panel-upload").classList.contains("hidden")');
+  await evaluate(`(() => {
+    const unit1 = '# Unidad 1: Algoritmos\\n\\n' + 'El algoritmo Quicksort ordena arreglos mediante partición recursiva con pivote en tiempo promedio n log n.\\n\\n'.repeat(1050);
+    const unit2 = '# Unidad 2: Criptografía\\n\\n' + 'Las firmas digitales con curvas elípticas verifican autenticidad e integridad de documentos académicos.\\n\\n'.repeat(1050);
+    const hugeFile = new File([unit1 + '\\n\\n' + unit2], 'manual-extenso.md', { type: 'text/markdown', lastModified: 1700000003000 });
+    const transfer = new DataTransfer();
+    transfer.items.add(hugeFile);
+    const input = document.getElementById('upload-file-input');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor('!document.getElementById("btn-next-step").disabled');
+  await evaluate('document.getElementById("btn-next-step").click()');
+  await waitFor('!document.getElementById("panel-selector").classList.contains("hidden") && Boolean(document.getElementById("selector-context-banner"))');
+  assert.equal(await evaluate('document.getElementById("selector-context-banner").dataset.mode'), 'rag');
+  assert.match(await evaluate('document.getElementById("selector-context-banner").textContent'), /Recuperación textual local \(BM25\)/);
+
+  // Volver al Paso 1 muestra el conteo real de caracteres inspeccionados en la tarjeta del archivo
+  await evaluate('document.getElementById("btn-back-to-material").click()');
+  await waitFor('!document.getElementById("panel-upload").classList.contains("hidden")');
+  assert.match(await evaluate('document.querySelector(".file-item-size")?.textContent || ""'), /caracteres/);
+  await evaluate('document.getElementById("btn-next-step").click()');
+  await waitFor('!document.getElementById("panel-selector").classList.contains("hidden")');
+
+  // Consulta sin coincidencias en >220k chars -> NO_RELEVANT_CONTEXT, banner ancho completo y botón de cobertura global
+  await evaluate(`(() => {
+    document.querySelector('.activity-type-card[data-activity-type="questionset"]').click();
+    const count = document.getElementById('question-count');
+    count.value = '2';
+    count.dispatchEvent(new Event('input', { bubbles: true }));
+    const prompt = document.getElementById('upload-prompt-input');
+    prompt.value = 'Enfócate en arqueología mesopotámica y escritura cuneiforme.';
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('btn-generate-h5p').click();
+  })()`);
+  await waitFor('document.getElementById("generation-status").dataset.state === "error" && !document.getElementById("generation-fallback-bar").classList.contains("hidden")');
+  assert.match(await evaluate('document.getElementById("generation-status").textContent'), /No encontramos fragmentos/);
+  assert.equal(await evaluate('document.activeElement?.id'), 'btn-retry-global-coverage');
+
+  // Comprobar que #generation-status ocupa todo el ancho de la tarjeta (sin recorte de 62ch)
+  const bannerWidths = await evaluate(`(() => {
+    const statusW = document.getElementById('generation-status').getBoundingClientRect().width;
+    const fieldsW = document.querySelector('.generation-fields').getBoundingClientRect().width;
+    return { statusW: Math.round(statusW), fieldsW: Math.round(fieldsW) };
+  })()`);
+  assert.ok(Math.abs(bannerWidths.statusW - bannerWidths.fieldsW) <= 4, `Ancho #generation-status desalineado: ${JSON.stringify(bannerWidths)}`);
+
+  // Contraste WCAG AA en la franja de estrategia y la barra de respaldo global
+  const ragContrast = await measureContrast([
+    ['contextPill', '#selector-context-banner .selector-context-pill'],
+    ['contextText', '#selector-context-banner .selector-context-text', '#selector-context-banner'],
+    ['fallbackHint', '#generation-fallback-bar .generation-fallback-hint', '#generation-fallback-bar']
+  ]);
+  for (const [theme, ratios] of Object.entries(ragContrast)) {
+    assert.ok(ratios.contextPill >= 4.5, `Contraste .selector-context-pill (${theme}): ${ratios.contextPill}`);
+    assert.ok(ratios.contextText >= 4.5, `Contraste .selector-context-text (${theme}): ${ratios.contextText}`);
+    assert.ok(ratios.fallbackHint >= 4.5, `Contraste .generation-fallback-hint (${theme}): ${ratios.fallbackHint}`);
+  }
+
+  // Reintento explícito con 1 clic ("Generar con cobertura global") -> ragWorker real + Paso 3 con badge Recuperación textual (BM25)
+  await evaluate('document.getElementById("btn-retry-global-coverage").click()');
+  await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && Boolean(document.querySelector(".editor-evidence-mode-tag"))');
+  assert.match(await evaluate('document.querySelector(".editor-evidence-mode-tag")?.textContent || ""'), /Recuperación textual \(BM25\)/);
+  await evaluate('window.editorManager.flush()');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+
   assertNoListeners();
-  console.log('PASS: paquete Linux, aislamiento, preload/IPC, workers, editor H5P-30 + trazabilidad H5P-37 (PDF multipágina, reasignación, contexto local sin fuente, trazabilidad Paso 2, .h5p limpio), 9 formatos directos, errores, recuperación tras reinicio, guardado, registro, permisos por ventana y ausencia de puertos TCP de escucha. Interfaz a 840 × 600 y contraste WCAG AA comprobados. Gemini y diálogo simulados.');
+  console.log('PASS: paquete Linux, aislamiento, preload/IPC, workers, RAG híbrido H5P-31 (>220k chars, NO_RELEVANT_CONTEXT + cobertura global, banner ancho completo), editor H5P-30 + trazabilidad H5P-37 (PDF multipágina, reasignación, contexto local sin fuente, trazabilidad Paso 2, .h5p limpio), 9 formatos directos, errores, recuperación tras reinicio, guardado, registro, permisos por ventana y ausencia de puertos TCP de escucha. Interfaz a 840 × 600 y contraste WCAG AA comprobados. Gemini y diálogo simulados.');
   app.exit(0);
 }
