@@ -271,9 +271,19 @@ describe('H5P-20: Ingesta de texto completo, metadatos reales y límites explíc
 
     let capturedText = '';
     let capturedContextMode = '';
+    const fakeSession = { id: 'sess-h5p20', draftId: 'draft-h5p20', courseId: 'unassigned', busy: false };
+    const mockEditor = {
+      getSession: (_s, sid) => sid === fakeSession.id ? fakeSession : null,
+      setSessionBusy: (_s, sid, busy) => { if (sid === fakeSession.id) fakeSession.busy = busy; },
+      saveGeneratedContent: (_s, sid, { activity, source }) => ({
+        status: 'ok', sessionId: sid, draftId: fakeSession.draftId, courseId: fakeSession.courseId,
+        activity, issues: [], evidenceWarnings: [], source, sourceFiles: []
+      })
+    };
     const generation = createH5PGeneration({
       inspection,
       storage: { getApiKey: () => 'AIza-clave-prueba' },
+      editor: mockEditor,
       generate: async (text, _key, _instructions, _count, options) => {
         capturedText = text;
         capturedContextMode = options?.contextMode || '';
@@ -291,7 +301,8 @@ describe('H5P-20: Ingesta de texto completo, metadatos reales y límites explíc
         documentIds: [inspected.documentId],
         activityType: 'singlechoiceset',
         questionCount: 1,
-        instructions: ''
+        instructions: '',
+        sessionId: fakeSession.id
       },
       { sender: owner }
     );

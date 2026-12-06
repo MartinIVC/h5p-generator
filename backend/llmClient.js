@@ -4,13 +4,14 @@ const MAX_SOURCE_CHARS = 200000;
 const MAX_EVIDENCE_CONTEXT_CHARS = 225000;
 const { setTimeout: delay } = require('node:timers/promises');
 const { MODELS, CAPACITY_UNAVAILABLE, canSwitchModel, requestGemini } = require('./gemini');
-const { invalidResponse, validateQuestions, validateActivityItems, validateActivityItemsWithEvidence } = require('./activityValidation');
+const { invalidResponse, validateQuestions, validateActivityItems, validateActivityItemsWithEvidence, validateSingleRegeneratedItem } = require('./activityValidation');
 const { MAX_EVIDENCE_PER_ITEM } = require('./evidence');
 const {
   ACTIVITY_SPECS,
   resolveActivityType,
   isValidActivityCount,
-  buildActivityPrompt
+  buildActivityPrompt,
+  buildSingleItemRegenerationPrompt
 } = require('./prompts');
 
 // Solo códigos y mensajes fijos: nunca se adjunta la respuesta del proveedor.
@@ -345,12 +346,116 @@ async function generateActivityFromChunk(activityType, text, apiKey, instruction
   return generateQuestionsFromChunk(text, apiKey, instructions, effectiveCount, { ...options, activityType: canonicalType });
 }
 
+function parseSingleRegeneratedResponse(payload, activityType, otherItems, validEvidenceIds = null) {
+  if (payload?.promptFeedback?.blockReason) throw invalidResponse('BLOCKED');
+  const candidate = payload?.candidates?.[0];
+  if (candidate?.finishReason === 'MAX_TOKENS') throw invalidResponse('INCOMPLETE');
+  if (candidate?.finishReason && candidate.finishReason !== 'STOP') throw invalidResponse('BLOCKED');
+  const parts = candidate?.content?.parts;
+  if (!Array.isArray(parts)) throw invalidResponse('EMPTY');
+  const raw = parts.filter(part => part && !part.thought && typeof part.text === 'string').map(part => part.text).join('');
+  if (!raw.trim()) throw invalidResponse('EMPTY');
+  if (raw.length > 100000) throw invalidResponse('TOO_LARGE');
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { throw invalidResponse('JSON'); }
+  if (!Array.isArray(parsed)) throw invalidResponse('STRUCTURE');
+  if (parsed.length !== 1) throw invalidResponse('COUNT');
+  return validateSingleRegeneratedItem(activityType, parsed[0], otherItems, {
+    normalizeOptionPrefixes: true,
+    validEvidenceIds
+  });
+}
+
+async function regenerateSingleActivityItem(activityType, text, apiKey, params = {}, options = {}) {
+  const canonicalType = resolveActivityType(activityType);
+  const instructions = typeof params.instructions === 'string' ? params.instructions : '';
+  const itemInstructions = typeof params.itemInstructions === 'string' ? params.itemInstructions : '';
+  const totalCount = Number.isInteger(params.totalCount) && params.totalCount >= 1 && params.totalCount <= 20
+    ? params.totalCount
+    : 1;
+  const itemIndex = Number.isInteger(params.itemIndex) && params.itemIndex >= 0 && params.itemIndex < totalCount
+    ? params.itemIndex
+    : 0;
+  const otherItems = Array.isArray(params.otherItems) ? params.otherItems : [];
+  const validEvidenceIds = options.validEvidenceIds instanceof Set
+    ? options.validEvidenceIds
+    : (Array.isArray(options.validEvidenceIds) && options.validEvidenceIds.length > 0 ? new Set(options.validEvidenceIds) : null);
+  const withEvidence = Boolean(validEvidenceIds && validEvidenceIds.size > 0);
+  const maxTextChars = withEvidence ? MAX_EVIDENCE_CONTEXT_CHARS : MAX_SOURCE_CHARS;
+
+  if (!canonicalType || !apiKey || typeof text !== 'string' || !text.trim() || text.length > maxTextChars ||
+      instructions.length > 10000 || itemInstructions.length > 500) {
+    throw new Error('INVALID_ARGUMENT');
+  }
+
+  const prompt = buildSingleItemRegenerationPrompt({
+    activityType: canonicalType,
+    text,
+    instructions,
+    totalCount,
+    itemIndex,
+    currentItem: params.currentItem || null,
+    otherItems,
+    itemInstructions,
+    hasEvidenceMarkers: withEvidence,
+    contextMode: options.contextMode === 'rag-bm25' ? 'rag-bm25' : 'full-context'
+  });
+  const schema = activitySchema(canonicalType, 1, { withEvidence });
+  const signal = AbortSignal.any([options.signal || new AbortController().signal, AbortSignal.timeout(90000)]);
+  const wait = options.wait || ((ms, s) => delay(ms, undefined, { signal: s }));
+  let correction = '';
+  let correctionsUsed = 0;
+  let modelIndex = 0;
+  const retryable = ['NETWORK_ERROR', 'SERVICE_UNAVAILABLE', CAPACITY_UNAVAILABLE, 'GENERATION_TIMEOUT'];
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const lastAttempt = attempt === 2;
+    const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(45000)]);
+    try {
+      const response = await requestGemini(MODELS[modelIndex], apiKey, {
+        ...prompt,
+        contents: [{ ...prompt.contents[0], parts: [...prompt.contents[0].parts, ...(correction ? [{ text: correction }] : [])] }],
+        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema }
+      }, attemptSignal, options.fetch);
+      let payload;
+      try { payload = await response.json(); }
+      catch (error) {
+        throw error instanceof SyntaxError ? invalidResponse('JSON') : new Error('NETWORK_ERROR');
+      }
+      attemptSignal.throwIfAborted();
+      return parseSingleRegeneratedResponse(payload, canonicalType, otherItems, validEvidenceIds);
+    } catch (error) {
+      if (signal.aborted) throw new Error(signal.reason?.name === 'TimeoutError' ? 'GENERATION_TIMEOUT' : 'GENERATION_CANCELLED');
+      const attemptTimedOut = attemptSignal.aborted;
+      if (attemptTimedOut) error = new Error('GENERATION_TIMEOUT');
+      if (error.message === 'INVALID_RESPONSE') {
+        if (error.reason === 'BLOCKED' || correctionsUsed >= 1 || lastAttempt) throw error;
+        correctionsUsed++;
+        correction = buildCorrectionInstruction(canonicalType, error.reason, 1, withEvidence);
+        continue;
+      }
+      if ((canSwitchModel(error) || attemptTimedOut) && !lastAttempt && modelIndex + 1 < MODELS.length) {
+        modelIndex++;
+        if (error.message === 'MODEL_UNAVAILABLE') continue;
+      }
+      if (lastAttempt || !retryable.includes(error.message)) {
+        if (error.message === CAPACITY_UNAVAILABLE) throw new Error('SERVICE_UNAVAILABLE');
+        throw error;
+      }
+      try { await wait(1000 * 2 ** attempt + Math.floor(Math.random() * 250), signal); }
+      catch { throw new Error(signal.reason?.name === 'TimeoutError' ? 'GENERATION_TIMEOUT' : 'GENERATION_CANCELLED'); }
+    }
+  }
+}
+
 module.exports = {
   generateQuestionsFromChunk,
   generateActivityFromChunk,
+  regenerateSingleActivityItem,
   validateQuestions,
   validateActivityItems,
   validateActivityItemsWithEvidence,
+  validateSingleRegeneratedItem,
   activitySchema,
   MAX_SOURCE_CHARS,
   MAX_EVIDENCE_CONTEXT_CHARS,

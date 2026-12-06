@@ -240,7 +240,7 @@
   const QUICK_COUNTS = [3, 5, 10];
   const ACTIVITY_CARD_MAP = new Map(ACTIVITY_CARDS.map(card => [card.type, card]));
   const DEFAULT_FILE_NAMES = new Set(ACTIVITY_CARDS.map(card => card.defaultFileName));
-  const EDITABLE_ACTIVITY_TYPES = new Set(['questionset', 'multichoice', 'truefalse']);
+  const EDITABLE_ACTIVITY_TYPES = new Set(ACTIVITY_CARDS.map(card => card.type));
   const DIRECT_FULL_THRESHOLD_CHARS = 60000;
   const MAX_DIRECT_CONTEXT_CHARS = 180000;
 
@@ -1504,6 +1504,7 @@
           origin: 'wizard',
           onBack: returnFromEditorToConfig,
           liveSourceNames: state.files.map(file => file?.name).filter(Boolean),
+          getActiveDocumentIds: () => state.files.map(file => getInspectionId(file)).filter(Boolean),
           onOpenSource: openSourceFromLoadedFiles
         });
       };

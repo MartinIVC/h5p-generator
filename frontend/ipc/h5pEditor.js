@@ -1,8 +1,8 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { EDITABLE_TEXT_LIMITS } = require('../../backend/activityValidation');
-const { applyActivityEdits, getActivityIssues, getEvidenceWarnings } = require('../../backend/editor/activityEdits');
+const { EDITABLE_TEXT_LIMITS, ACTIVITY_FIELD_LIMITS } = require('../../backend/activityValidation');
+const { applyActivityEdits, getActivityIssues, getEvidenceWarnings, replaceActivityItem } = require('../../backend/editor/activityEdits');
 
 const MESSAGES = Object.freeze({
   DRAFT_NOT_FOUND: 'El borrador solicitado ya no está disponible.',
@@ -20,6 +20,7 @@ const MESSAGES = Object.freeze({
   EDITORIAL_VERSION_UNSUPPORTED: 'Este contenido editable fue guardado con una versión no compatible.',
   EDITORIAL_TOO_LARGE: 'El contenido de la actividad supera el tamaño máximo permitido.',
   PERSISTENCE_FAILED: 'No se pudo guardar el borrador editable. Conserva esta ventana abierta e inténtalo de nuevo.',
+  PROPOSAL_NOT_FOUND: 'La propuesta de regeneración ya no está vigente. Solicita una nueva si lo necesitas.',
   BUSY: 'Hay una operación en curso sobre esta actividad. Espera a que termine.'
 });
 
@@ -93,6 +94,7 @@ function createH5PEditor({ storage }) {
   function closeSessionInternal(session, reason = 'closed') {
     if (!session || session.closed) return false;
     session.closed = true;
+    session.pendingRegeneration = null;
     sessionsById.delete(session.id);
     if (draftLocks.get(session.draftId) === session.id) {
       draftLocks.delete(session.draftId);
@@ -152,7 +154,11 @@ function createH5PEditor({ storage }) {
       issues,
       evidenceWarnings,
       source: projectSourceDto(session.source),
-      limits: { ...EDITABLE_TEXT_LIMITS }
+      sourceFiles: toSourceFiles(session.sourceFiles),
+      limits: { ...EDITABLE_TEXT_LIMITS },
+      formatLimits: activity && Object.hasOwn(ACTIVITY_FIELD_LIMITS, activity.activityType)
+        ? { ...ACTIVITY_FIELD_LIMITS[activity.activityType] }
+        : null
     };
     if (session.projectId) dto.projectId = session.projectId;
     return dto;
@@ -214,6 +220,7 @@ function createH5PEditor({ storage }) {
       activity: activity ? structuredClone(activity) : null,
       source: source ? structuredClone(source) : null,
       sourceFiles: toSourceFiles(draft.files),
+      pendingRegeneration: null,
       busy: false,
       closed: false
     };
@@ -269,6 +276,7 @@ function createH5PEditor({ storage }) {
     const revisionChanged = nextActivity.revision !== session.activity.revision;
     session.activity = nextActivity;
     if (revisionChanged) {
+      session.pendingRegeneration = null;
       emitInvalidation(session, 'content-changed');
     }
 
@@ -314,6 +322,7 @@ function createH5PEditor({ storage }) {
     }
     session.activity = structuredClone(activity);
     session.source = structuredClone(source);
+    session.pendingRegeneration = null;
     if (Array.isArray(sourceFiles) && sourceFiles.length > 0) {
       session.sourceFiles = toSourceFiles(sourceFiles);
     }
@@ -338,7 +347,101 @@ function createH5PEditor({ storage }) {
       return fail('PERSISTENCE_FAILED');
     }
     session.activity = structuredClone(confirmedActivity);
+    session.pendingRegeneration = null;
     return buildSessionDto(session);
+  }
+
+  function setPendingRegeneration(sender, sessionId, pending) {
+    const session = getSession(sender, sessionId);
+    if (!session || !session.activity) return fail('SESSION_NOT_FOUND');
+    session.pendingRegeneration = pending ? structuredClone(pending) : null;
+    return { status: 'ok' };
+  }
+
+  function resolvePendingRegeneration(sender, sessionId, { proposalId, decision, expectedRevision }) {
+    const session = getSession(sender, sessionId);
+    if (!session) return fail('SESSION_NOT_FOUND');
+    if (session.busy) return fail('BUSY');
+    if (!session.activity || !session.source) return fail('NO_EDITABLE_CONTENT');
+
+    const pending = session.pendingRegeneration;
+    if (!pending || pending.proposalId !== proposalId) {
+      return fail('PROPOSAL_NOT_FOUND');
+    }
+
+    if (decision === 'reject') {
+      session.pendingRegeneration = null;
+      return {
+        status: 'ok',
+        decision: 'rejected',
+        sessionId: session.id,
+        itemId: pending.itemId,
+        revision: session.activity.revision
+      };
+    }
+
+    if (decision !== 'accept') {
+      return fail('INVALID_OPERATION');
+    }
+
+    if (session.activity.revision !== expectedRevision || session.activity.revision !== pending.baseRevision) {
+      session.pendingRegeneration = null;
+      return fail('REVISION_CONFLICT', { revision: session.activity.revision });
+    }
+
+    let nextActivity;
+    try {
+      nextActivity = replaceActivityItem(session.activity, pending.itemId, pending.proposedItem, {
+        incomingEvidence: pending.incomingEvidence || null,
+        incomingEvidenceIds: pending.incomingEvidenceIds || null
+      });
+    } catch (error) {
+      if (['ITEM_NOT_FOUND', 'INVALID_EDITABLE', 'INVALID_OPERATION'].includes(error?.code)) {
+        return fail(error.code);
+      }
+      return fail('INVALID_OPERATION');
+    }
+
+    let issues;
+    let evidenceWarnings;
+    try {
+      issues = getActivityIssues(nextActivity);
+      evidenceWarnings = getEvidenceWarnings(nextActivity);
+    } catch {
+      return fail('INVALID_EDITABLE');
+    }
+
+    try {
+      storage.saveEditorialDraft(session.draftId, {
+        activity: nextActivity,
+        source: session.source
+      });
+    } catch (error) {
+      if (error?.message === 'EDITORIAL_DRAFT_NOT_FOUND') {
+        closeSessionInternal(session, 'draft-deleted');
+        return fail('DRAFT_NOT_FOUND');
+      }
+      if (error?.code === 'EDITORIAL_TOO_LARGE') return fail('EDITORIAL_TOO_LARGE');
+      return fail('PERSISTENCE_FAILED');
+    }
+
+    session.activity = nextActivity;
+    session.pendingRegeneration = null;
+    emitInvalidation(session, 'content-changed');
+
+    return {
+      status: 'ok',
+      decision: 'accepted',
+      sessionId: session.id,
+      draftId: session.draftId,
+      courseId: session.courseId,
+      itemId: pending.itemId,
+      activity: projectActivityDto(nextActivity),
+      issues,
+      evidenceWarnings,
+      source: projectSourceDto(session.source),
+      sourceFiles: toSourceFiles(session.sourceFiles)
+    };
   }
 
   function releaseDraft(draftId) {
@@ -372,6 +475,8 @@ function createH5PEditor({ storage }) {
     setSessionBusy,
     saveGeneratedContent,
     saveConfirmedActivity,
+    setPendingRegeneration,
+    resolvePendingRegeneration,
     releaseDraft,
     closeSessionById,
     closeAll,

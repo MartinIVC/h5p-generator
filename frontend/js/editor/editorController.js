@@ -1,10 +1,27 @@
 /**
  * frontend/js/editor/editorController.js
  * Controlador del Paso 3 ("Revisar y exportar"): coordina estado, cola de autoguardado,
- * renderizado accesible, confirmación global, empaquetado y guardado seguro.
+ * edición de los 12 formatos H5P, regeneración individual con vista comparativa,
+ * trazabilidad de evidencia, confirmación global, empaquetado y guardado seguro.
  */
 (function (root) {
   'use strict';
+
+  const ALLOWED_EPHEMERAL_EXTS = new Set([
+    'pdf', 'txt', 'md', 'csv',
+    'docx', 'doc',
+    'xlsx', 'xls',
+    'pptx', 'odp', 'odt', 'ods', 'rtf'
+  ]);
+  const MAX_EPHEMERAL_FILE_BYTES = 50 * 1024 * 1024;
+  const MAX_EPHEMERAL_FILES = 20;
+  const FEMININE_UNITS = new Set(['pregunta', 'afirmación', 'palabra', 'tarjeta']);
+
+  function getAdaptersApi() {
+    if (root && root.H5PEditorAdapters) return root.H5PEditorAdapters;
+    if (typeof require === 'function') return require('./editorAdapters');
+    throw new Error('H5PEditorAdapters no está cargado.');
+  }
 
   function getStateApi() {
     if (root && root.H5PEditorState) return root.H5PEditorState;
@@ -30,13 +47,15 @@
     return null;
   }
 
+  function getRegenerationApi() {
+    if (root && root.H5PEditorRegeneration) return root.H5PEditorRegeneration;
+    if (typeof require === 'function') return require('./editorRegeneration');
+    return null;
+  }
+
   function sanitizeSuggestedFileName(title, activityType) {
-    const defaults = {
-      questionset: 'cuestionario',
-      multichoice: 'opcion-multiple',
-      truefalse: 'verdadero-falso'
-    };
-    const fallback = defaults[activityType] || 'actividad';
+    const adapter = getAdaptersApi().getAdapter(activityType);
+    const fallback = adapter?.defaultFileName || 'actividad';
     if (typeof title !== 'string') return fallback;
     const cleaned = title
       .replace(/\.h5p$/i, '')
@@ -48,19 +67,33 @@
     return cleaned;
   }
 
-  function isItemNonEmpty(item) {
-    if (!item) return false;
-    if (typeof item.question === 'string' && item.question.trim()) return true;
-    if (typeof item.feedback === 'string' && item.feedback.trim()) return true;
-    if (Array.isArray(item.options) && item.options.some(opt => String(opt.text || '').trim())) return true;
-    return false;
+  function isItemNonEmpty(item, activityType = 'questionset') {
+    return getAdaptersApi().isItemNonEmpty(activityType, item);
   }
 
-  function createEditorController({ container, api = null, dialog = null, onBack = null, onExported = null, onSessionClosed = null, onOpenSource = null, pickEvidence = null } = {}) {
+  function getFileExt(name) {
+    if (typeof name !== 'string' || !name.includes('.')) return '';
+    return name.split('.').pop().toLowerCase();
+  }
+
+  function createEditorController({
+    container,
+    api = null,
+    dialog = null,
+    onBack = null,
+    onExported = null,
+    onSessionClosed = null,
+    onOpenSource = null,
+    pickEvidence = null,
+    getActiveDocumentIds = null,
+    runRegenerationFlow = null
+  } = {}) {
+    const Adapters = getAdaptersApi();
     const State = getStateApi();
     const Autosave = getAutosaveApi();
     const Forms = getFormsApi();
     const Evidence = getEvidenceApi();
+    const Regen = getRegenerationApi();
 
     let state = State.createEditorState(null);
     let autosave = null;
@@ -68,6 +101,7 @@
     let resizeObserver = null;
     let backCallback = onBack;
     let openSourceCallback = onOpenSource;
+    let activeDocIdsCallback = getActiveDocumentIds;
     let preparingCancelRequested = false;
 
     function getApi() {
@@ -146,6 +180,35 @@
       }
     }
 
+    async function releaseEphemeralDocs(docsList) {
+      if (!Array.isArray(docsList) || docsList.length === 0) return;
+      const bridge = getApi();
+      if (!bridge?.releaseDocument) return;
+      await Promise.all(
+        docsList.map(doc => doc?.documentId ? bridge.releaseDocument(doc.documentId).catch(() => {}) : Promise.resolve())
+      );
+    }
+
+    function resolveRegenerationSources() {
+      const liveIds = typeof activeDocIdsCallback === 'function'
+        ? (activeDocIdsCallback() || []).filter(id => typeof id === 'string' && id.trim())
+        : [];
+      if (liveIds.length > 0) {
+        const names = state.liveSourceNames instanceof Set && state.liveSourceNames.size > 0
+          ? Array.from(state.liveSourceNames)
+          : liveIds.map((_, idx) => `Documento ${idx + 1}`);
+        return { documentIds: liveIds, sourceNames: names, isEphemeral: false };
+      }
+      if (Array.isArray(state.ephemeralDocs) && state.ephemeralDocs.length > 0) {
+        return {
+          documentIds: state.ephemeralDocs.map(d => d.documentId),
+          sourceNames: state.ephemeralDocs.map(d => d.name),
+          isEphemeral: true
+        };
+      }
+      return { documentIds: [], sourceNames: [], isEphemeral: false };
+    }
+
     function initAutosave(token) {
       if (autosave) autosave.destroy();
       autosave = Autosave.createAutosaveQueue({
@@ -172,19 +235,44 @@
         onSynced: (response, batch) => {
           if (token !== contextToken) return;
           state.serverRevision = response.activity.revision;
+          const adapter = Adapters.getAdapter(response.activity.activityType);
 
-          const hadStructural = batch.some(op => op.type === 'addItem' || op.type === 'removeItem' || op.type === 'moveItem');
+          const hadStructural = batch.some(op =>
+            op.type === 'addItem' ||
+            op.type === 'removeItem' ||
+            op.type === 'moveItem' ||
+            op.type === 'addDistractor' ||
+            op.type === 'removeDistractor'
+          );
           if (hadStructural) {
             const prevIds = new Set((state.activity?.items || []).map(item => item.id));
+            const prevActive = State.getActiveItem(state);
+            const prevDistIds = new Set((prevActive?.distractors || []).map(d => d.id));
+
             state.activity = State.cloneValue(response.activity);
             state.issues = Array.isArray(response.issues) ? response.issues : State.computeLocalIssues(response.activity);
             state.evidenceWarnings = Array.isArray(response.evidenceWarnings)
               ? response.evidenceWarnings
               : State.computeLocalEvidenceWarnings(response.activity);
+
             if (batch.some(op => op.type === 'addItem')) {
               const added = state.activity.items.find(item => !prevIds.has(item.id));
               if (added) state.activeItemId = added.id;
-              renderStructural({ preserveFocus: false, focusSelectorAfter: '#editor-question' });
+              renderStructural({ preserveFocus: false, focusSelectorAfter: adapter.primaryFieldSelector });
+            } else if (batch.some(op => op.type === 'addDistractor')) {
+              const nextActive = State.getActiveItem(state);
+              const addedDist = (nextActive?.distractors || []).find(d => !prevDistIds.has(d.id));
+              renderStructural({
+                preserveFocus: !addedDist,
+                focusSelectorAfter: addedDist ? `#editor-option-${addedDist.id}` : null
+              });
+            } else if (batch.some(op => op.type === 'removeDistractor')) {
+              const nextActive = State.getActiveItem(state);
+              const firstDist = nextActive?.distractors?.[0];
+              renderStructural({
+                preserveFocus: false,
+                focusSelectorAfter: firstDist ? `#editor-option-${firstDist.id}` : adapter.primaryFieldSelector
+              });
             } else {
               if (!state.activity.items.some(item => item.id === state.activeItemId)) {
                 state.activeItemId = state.activity.items[0]?.id || null;
@@ -200,7 +288,6 @@
                 : State.computeLocalEvidenceWarnings(response.activity);
               state.activity.revision = response.activity.revision;
               state.activity.reviewedRevision = response.activity.reviewedRevision;
-              // Sincronizar marca reviewed y estado de evidencia sin sobrescribir espacios en blanco mientras el docente escribe.
               const serverById = new Map(response.activity.items.map(item => [item.id, item]));
               state.activity.items.forEach(localItem => {
                 const srv = serverById.get(localItem.id);
@@ -264,8 +351,9 @@
     }
 
     async function handleAddItem() {
-      if (!state.activity || state.activity.activityType !== 'questionset') return;
-      if (state.activity.items.length >= 20) return;
+      if (!state.activity) return;
+      const adapter = Adapters.getAdapter(state.activity.activityType);
+      if (!adapter.isMultiItem || state.activity.items.length >= adapter.maxCount) return;
       if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
       invalidatePreparedReview();
       autosave?.enqueue({ type: 'addItem' }, { immediate: true });
@@ -273,7 +361,9 @@
     }
 
     async function handleMoveItem(delta) {
-      if (!state.activity || state.activity.activityType !== 'questionset') return;
+      if (!state.activity) return;
+      const adapter = Adapters.getAdapter(state.activity.activityType);
+      if (!adapter.isMultiItem) return;
       if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
       const currentIdx = State.getActiveItemIndex(state);
       const nextIdx = currentIdx + delta;
@@ -295,19 +385,21 @@
     }
 
     async function handleRemoveItem() {
-      if (!state.activity || state.activity.activityType !== 'questionset') return;
-      if (state.activity.items.length <= 1) return;
+      if (!state.activity) return;
+      const adapter = Adapters.getAdapter(state.activity.activityType);
+      if (!adapter.isMultiItem || state.activity.items.length <= adapter.minCount) return;
       if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
       const currentIdx = State.getActiveItemIndex(state);
       const item = state.activity.items[currentIdx];
       if (!item) return;
 
+      const isFem = FEMININE_UNITS.has(adapter.unitSingular);
       const dlg = getDialog();
-      if (isItemNonEmpty(item) && dlg && typeof dlg.confirm === 'function') {
+      if (isItemNonEmpty(item, state.activity.activityType) && dlg && typeof dlg.confirm === 'function') {
         const confirmed = await dlg.confirm({
-          title: '¿Eliminar esta pregunta?',
-          message: `Se quitará la pregunta ${currentIdx + 1} de este borrador. Podrás añadir nuevas preguntas si lo necesitas.`,
-          confirmLabel: 'Eliminar pregunta'
+          title: `¿Eliminar ${isFem ? 'esta' : 'este'} ${adapter.unitSingular}?`,
+          message: `Se quitará ${isFem ? 'la' : 'el'} ${adapter.unitSingular} ${currentIdx + 1} de este borrador. Podrás añadir ${isFem ? 'nuevas' : 'nuevos'} ${adapter.unitPlural} si lo necesitas.`,
+          confirmLabel: `Eliminar ${adapter.unitSingular}`
         });
         if (!confirmed) return;
       }
@@ -318,7 +410,395 @@
       autosave?.enqueue({ type: 'removeItem', itemId: item.id }, { immediate: true });
       const res = await autosave?.flush();
       if (res?.ok) {
-        focusControl('#editor-question');
+        focusControl(adapter.primaryFieldSelector);
+      }
+    }
+
+    async function handleAddDistractor() {
+      if (!state.activity || state.activity.activityType !== 'summary') return;
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
+      const item = State.getActiveItem(state);
+      if (!item || !Array.isArray(item.distractors) || item.distractors.length >= 3) return;
+      invalidatePreparedReview();
+      autosave?.enqueue({ type: 'addDistractor', itemId: item.id }, { immediate: true });
+      await autosave?.flush();
+    }
+
+    async function handleRemoveDistractor(optionId) {
+      if (!state.activity || state.activity.activityType !== 'summary' || !optionId) return;
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
+      const item = State.getActiveItem(state);
+      if (!item || !Array.isArray(item.distractors) || item.distractors.length <= 2) return;
+      invalidatePreparedReview();
+      autosave?.enqueue({ type: 'removeDistractor', itemId: item.id, optionId }, { immediate: true });
+      await autosave?.flush();
+    }
+
+    async function attachEphemeralFiles(fileList, token) {
+      const files = Array.from(fileList || []);
+      if (files.length === 0) return { ok: true, added: 0 };
+      const bridge = getApi();
+      if (!bridge?.inspectDocument) {
+        return { ok: false, error: 'La inspección de documentos no está disponible en este entorno.' };
+      }
+      if (state.ephemeralDocs.length + files.length > MAX_EPHEMERAL_FILES) {
+        return { ok: false, error: `Puedes adjuntar hasta ${MAX_EPHEMERAL_FILES} documentos en total.` };
+      }
+      for (const file of files) {
+        if (!ALLOWED_EPHEMERAL_EXTS.has(getFileExt(file.name))) {
+          return { ok: false, error: `El archivo "${file.name}" no tiene un formato compatible.` };
+        }
+        if (!file.size || file.size > MAX_EPHEMERAL_FILE_BYTES) {
+          return { ok: false, error: `El archivo "${file.name}" debe tener contenido y pesar como máximo 50 MiB.` };
+        }
+      }
+
+      let added = 0;
+      for (const file of files) {
+        if (token !== contextToken) return { ok: false, error: '' };
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (token !== contextToken) return { ok: false, error: '' };
+        const res = await bridge.inspectDocument({ name: file.name, bytes });
+        if (token !== contextToken) {
+          if (res?.status === 'ok' && res.documentId) {
+            await bridge.releaseDocument?.(res.documentId).catch(() => {});
+          }
+          return { ok: false, error: '' };
+        }
+        if (res?.status !== 'ok' || !res.documentId) {
+          return { ok: false, error: res?.message || `No se pudo inspeccionar "${file.name}".` };
+        }
+        state.ephemeralDocs.push({ documentId: res.documentId, name: file.name });
+        state.liveSourceNames.add(file.name);
+        added++;
+      }
+      return { ok: true, added };
+    }
+
+    async function handleOpenRegenerateItem() {
+      if (!state.activity || !state.sessionId) return;
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
+      if (state.exportState === 'exported' && !state.sessionId) return;
+
+      const token = contextToken;
+      const flushed = await autosave.flush();
+      if (token !== contextToken) return;
+      if (!flushed.ok) {
+        syncIncremental();
+        focusControl('#btn-editor-retry-save');
+        return;
+      }
+
+      const activeItem = State.getActiveItem(state);
+      const activeIndex = State.getActiveItemIndex(state);
+      if (!activeItem || activeIndex < 0) return;
+
+      const adapter = Adapters.getAdapter(state.activity.activityType);
+
+      if (typeof runRegenerationFlow === 'function') {
+        await runRegenerationFlow({ state, activeItem, activeIndex, adapter, resolveRegenerationSources });
+        return;
+      }
+
+      if (typeof document === 'undefined' || !Regen) return;
+      const modal = document.getElementById('modal-confirm-dialog');
+      const dlg = getDialog();
+      const bridge = getApi();
+      if (!modal || !dlg || typeof dlg.open !== 'function' || !bridge?.regenerateEditorItem || !bridge?.resolveEditorRegeneration) {
+        return;
+      }
+
+      let phase = 'config'; // 'config' | 'loading' | 'comparing'
+      let itemInstructions = '';
+      let modalError = '';
+      let allowGlobalFallback = false;
+      let attachingSources = false;
+      let currentProposal = null;
+      let requestCancelled = false;
+      let settling = false;
+
+      modal.innerHTML = `
+        <section class="modal-dialog-content regen-dialog" aria-labelledby="regen-dialog-title">
+          <header class="modal-dialog-header">
+            <h2 class="modal-dialog-title" id="regen-dialog-title">Regenerar elemento con Gemini</h2>
+            <button type="button" class="btn-icon" id="regen-dialog-close" aria-label="Cerrar">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12" /></svg>
+            </button>
+          </header>
+          <div class="regen-dialog-body" id="regen-modal-body"></div>
+          <footer class="modal-dialog-footer regen-dialog-footer" id="regen-modal-footer"></footer>
+        </section>
+      `;
+
+      const bodyEl = modal.querySelector('#regen-modal-body');
+      const footerEl = modal.querySelector('#regen-modal-footer');
+      const closeBtn = modal.querySelector('#regen-dialog-close');
+
+      const rejectProposalQuietly = async (proposal) => {
+        if (!proposal || !state.sessionId) return;
+        try {
+          await bridge.resolveEditorRegeneration({
+            sessionId: state.sessionId,
+            proposalId: proposal.proposalId,
+            decision: 'reject',
+            expectedRevision: proposal.baseRevision
+          });
+        } catch {
+          // Limpieza tolerante si la sesión ya se cerró o expiró.
+        }
+      };
+
+      let finishDialog = () => {};
+
+      const renderModal = (focusTargetSelector = null) => {
+        if (settling) return;
+        const sources = resolveRegenerationSources();
+        if (phase === 'config') {
+          bodyEl.innerHTML = Regen.renderRegenConfigHtml({
+            activityType: state.activity.activityType,
+            itemIndex: activeIndex,
+            totalCount: state.activity.items.length,
+            activeSourceNames: sources.sourceNames,
+            rememberedSourceFiles: state.sourceFiles || [],
+            itemInstructions,
+            errorMessage: modalError,
+            allowGlobalFallback,
+            attachingSources
+          });
+          footerEl.innerHTML = `
+            <button type="button" class="btn-secondary" id="regen-btn-cancel">Cancelar</button>
+            <button type="button" class="btn-primary" id="regen-btn-submit" ${sources.documentIds.length === 0 || attachingSources ? 'disabled' : ''}>
+              Generar propuesta
+            </button>
+          `;
+
+          const textarea = bodyEl.querySelector('#regen-item-instructions');
+          const counter = bodyEl.querySelector('#regen-instructions-counter');
+          textarea?.addEventListener('input', e => {
+            itemInstructions = String(e.target.value || '').slice(0, 500);
+            if (e.target.value !== itemInstructions) e.target.value = itemInstructions;
+            if (counter) counter.textContent = `${itemInstructions.length} / 500`;
+          });
+
+          const fileInput = bodyEl.querySelector('#regen-ephemeral-file-input');
+          bodyEl.querySelector('#btn-regen-attach-files')?.addEventListener('click', () => {
+            fileInput?.click();
+          });
+          fileInput?.addEventListener('change', async e => {
+            const chosen = e.target.files;
+            if (!chosen || chosen.length === 0) return;
+            attachingSources = true;
+            modalError = '';
+            allowGlobalFallback = false;
+            renderModal();
+            const attached = await attachEphemeralFiles(chosen, token);
+            attachingSources = false;
+            if (token !== contextToken || settling) return;
+            if (!attached.ok && attached.error) {
+              modalError = attached.error;
+            }
+            renderModal(attached.ok ? '#regen-item-instructions' : '#btn-regen-attach-files');
+          });
+
+          bodyEl.querySelector('#btn-regen-retry-global')?.addEventListener('click', () => {
+            void requestProposal('global-stratified');
+          });
+          footerEl.querySelector('#regen-btn-cancel')?.addEventListener('click', () => finishDialog({ accepted: false }));
+          footerEl.querySelector('#regen-btn-submit')?.addEventListener('click', () => {
+            void requestProposal('auto');
+          });
+        } else if (phase === 'loading') {
+          bodyEl.innerHTML = Regen.renderRegenProgressHtml(
+            requestCancelled ? 'Cancelando regeneración…' : 'Generando propuesta alternativa con Gemini…'
+          );
+          footerEl.innerHTML = `
+            <button type="button" class="btn-secondary" id="regen-btn-cancel-request" ${requestCancelled ? 'disabled' : ''}>
+              ${requestCancelled ? 'Cancelando…' : 'Cancelar'}
+            </button>
+          `;
+          footerEl.querySelector('#regen-btn-cancel-request')?.addEventListener('click', () => {
+            void cancelInFlightRegen();
+          });
+        } else if (phase === 'comparing' && currentProposal) {
+          bodyEl.innerHTML = Regen.renderRegenComparisonHtml({
+            activityType: state.activity.activityType,
+            itemIndex: activeIndex,
+            totalCount: state.activity.items.length,
+            currentItem: currentProposal.currentItem,
+            proposedItem: currentProposal.proposedItem,
+            proposedEvidence: currentProposal.proposedEvidence || [],
+            errorMessage: modalError
+          });
+          footerEl.innerHTML = `
+            <button type="button" class="btn-secondary" id="regen-btn-reject">Descartar y conservar actual</button>
+            <button type="button" class="btn-secondary" id="regen-btn-again">Generar otra propuesta</button>
+            <button type="button" class="btn-primary" id="regen-btn-accept">Aceptar propuesta</button>
+          `;
+          footerEl.querySelector('#regen-btn-reject')?.addEventListener('click', async () => {
+            const prop = currentProposal;
+            currentProposal = null;
+            await rejectProposalQuietly(prop);
+            finishDialog({ accepted: false });
+          });
+          footerEl.querySelector('#regen-btn-again')?.addEventListener('click', async () => {
+            const prop = currentProposal;
+            currentProposal = null;
+            await rejectProposalQuietly(prop);
+            if (token !== contextToken || settling) return;
+            void requestProposal('auto');
+          });
+          footerEl.querySelector('#regen-btn-accept')?.addEventListener('click', async () => {
+            if (!currentProposal) return;
+            const acceptBtn = footerEl.querySelector('#regen-btn-accept');
+            if (acceptBtn) acceptBtn.disabled = true;
+            try {
+              const res = await bridge.resolveEditorRegeneration({
+                sessionId: state.sessionId,
+                proposalId: currentProposal.proposalId,
+                decision: 'accept',
+                expectedRevision: currentProposal.baseRevision
+              });
+              if (token !== contextToken || settling) return;
+              if (res?.status !== 'ok' || !res.activity) {
+                modalError = res?.message || 'No se pudo aplicar la propuesta regenerada.';
+                if (res?.code === 'REVISION_CONFLICT' && Number.isSafeInteger(res.revision)) {
+                  state.serverRevision = res.revision;
+                  currentProposal = null;
+                  phase = 'config';
+                }
+                renderModal('#regen-btn-reject');
+                return;
+              }
+              currentProposal = null;
+              state.activity = State.cloneValue(res.activity);
+              state.serverRevision = res.activity.revision;
+              state.issues = Array.isArray(res.issues) ? res.issues : State.computeLocalIssues(res.activity);
+              state.evidenceWarnings = Array.isArray(res.evidenceWarnings)
+                ? res.evidenceWarnings
+                : State.computeLocalEvidenceWarnings(res.activity);
+              if (res.source) state.source = State.cloneValue(res.source);
+              if (Array.isArray(res.sourceFiles)) state.sourceFiles = State.cloneValue(res.sourceFiles);
+              state.lastSavedAt = new Date().toISOString();
+              state.saveState = 'saved';
+              state.saveError = '';
+              invalidatePreparedReview();
+              state.exportTone = 'success';
+              state.exportMessage = 'Elemento regenerado y aplicado. Revisa su contenido y evidencia antes de confirmar la exportación.';
+              finishDialog({ accepted: true });
+            } catch {
+              if (token !== contextToken || settling) return;
+              modalError = 'No se pudo aplicar la propuesta regenerada. Inténtalo nuevamente.';
+              renderModal('#regen-btn-accept');
+            }
+          });
+        }
+
+        if (focusTargetSelector) {
+          const el = modal.querySelector(focusTargetSelector);
+          if (el && !el.disabled) el.focus();
+        }
+      };
+
+      const cancelInFlightRegen = async () => {
+        if (phase !== 'loading' || requestCancelled) return;
+        requestCancelled = true;
+        renderModal();
+        try {
+          await bridge.cancelGeneration?.();
+        } catch {
+          // Si falla el canal, el resultado o timeout devolverá el control.
+        }
+      };
+
+      const requestProposal = async (contextMode = 'auto') => {
+        const sources = resolveRegenerationSources();
+        if (sources.documentIds.length === 0) {
+          modalError = 'Adjunta al menos un documento fuente antes de regenerar este elemento.';
+          allowGlobalFallback = false;
+          phase = 'config';
+          renderModal('#btn-regen-attach-files');
+          return;
+        }
+        phase = 'loading';
+        modalError = '';
+        allowGlobalFallback = false;
+        requestCancelled = false;
+        renderModal('#regen-btn-cancel-request');
+        try {
+          const res = await bridge.regenerateEditorItem({
+            sessionId: state.sessionId,
+            expectedRevision: state.serverRevision,
+            itemId: activeItem.id,
+            documentIds: sources.documentIds,
+            itemInstructions,
+            contextMode
+          });
+          if (token !== contextToken || settling) {
+            if (res?.status === 'ok' && res.proposalId) {
+              await rejectProposalQuietly(res);
+            }
+            return;
+          }
+          if (res?.status !== 'ok') {
+            phase = 'config';
+            allowGlobalFallback = res?.code === 'NO_RELEVANT_CONTEXT';
+            modalError = res?.code === 'GENERATION_CANCELLED'
+              ? 'Regeneración cancelada. Tu elemento actual no fue modificado.'
+              : (res?.message || 'No se pudo generar una propuesta alternativa.');
+            if (res?.code === 'REVISION_CONFLICT' && Number.isSafeInteger(res.revision)) {
+              state.serverRevision = res.revision;
+            }
+            renderModal(allowGlobalFallback ? '#btn-regen-retry-global' : '#regen-item-instructions');
+            return;
+          }
+          currentProposal = res;
+          phase = 'comparing';
+          modalError = '';
+          renderModal('#regen-btn-accept');
+        } catch {
+          if (token !== contextToken || settling) return;
+          phase = 'config';
+          modalError = 'No se pudo generar una propuesta alternativa. Inténtalo nuevamente.';
+          renderModal('#regen-btn-submit');
+        }
+      };
+
+      const result = await new Promise(resolve => {
+        finishDialog = (outcome = { accepted: false }) => {
+          if (settling) return;
+          settling = true;
+          const dangling = currentProposal;
+          currentProposal = null;
+          if (dangling) {
+            void rejectProposalQuietly(dangling);
+          }
+          dlg.close(modal);
+          resolve(outcome);
+        };
+
+        const handleDismiss = () => {
+          if (phase === 'loading') {
+            void cancelInFlightRegen();
+            return;
+          }
+          finishDialog({ accepted: false });
+        };
+
+        renderModal();
+        dlg.open(modal, {
+          focus: resolveRegenerationSources().documentIds.length > 0 ? '#regen-item-instructions' : '#btn-regen-attach-files',
+          onEscape: handleDismiss,
+          onClose: () => finishDialog({ accepted: false })
+        });
+        closeBtn?.addEventListener('click', handleDismiss);
+      });
+
+      if (token !== contextToken) return;
+      if (result?.accepted) {
+        renderStructural({ preserveFocus: false, focusSelectorAfter: adapter.primaryFieldSelector });
+        notifyToast('Elemento regenerado y aplicado al borrador.', 'success');
+      } else {
+        syncIncremental();
       }
     }
 
@@ -330,7 +810,6 @@
       const flushed = await autosave.flush();
       if (token !== contextToken) return;
       if (!flushed.ok) {
-        // El aviso accesible único ya está visible en #editor-save-error-banner con "Reintentar guardado".
         state.exportState = 'idle';
         state.exportTone = 'info';
         state.exportMessage = '';
@@ -484,6 +963,7 @@
 
       const saveContext = {
         token: contextToken,
+        sessionId: state.sessionId,
         packageId: state.preparedPackage.packageId,
         draftId: state.draftId,
         courseId: state.courseId || 'unassigned'
@@ -508,14 +988,18 @@
           : 'Archivo H5P guardado en tu equipo. Aviso: no se pudo registrar en tus proyectos; tu borrador editable se conservó.';
         const savedTone = result?.projectSaved ? 'success' : 'warning';
 
-        // Protección de contexto H5P-27: si el docente salió del editor mientras el diálogo estaba abierto,
-        // no muta la vista actual ni roba foco; informa con un único aviso accesible.
         if (!isCurrent()) {
           if (result?.status === 'ok') {
             notifyToast(savedMessage, savedTone);
             if (result.projectSaved) {
               if (typeof onExported === 'function') onExported(result, saveContext);
             }
+          }
+          if (saveContext.sessionId) {
+            if (!result?.projectSaved) {
+              await bridge.closeEditor?.({ sessionId: saveContext.sessionId }).catch(() => {});
+            }
+            if (typeof onSessionClosed === 'function') onSessionClosed(saveContext.sessionId);
           }
           return;
         }
@@ -558,11 +1042,13 @@
           state.exportTone = 'success';
           state.exportMessage = savedMessage;
           autosave?.reset();
+          const toRelease = [...state.ephemeralDocs];
+          state.ephemeralDocs = [];
+          void releaseEphemeralDocs(toRelease);
           if (typeof onExported === 'function') onExported(result, saveContext);
           syncIncremental();
           focusControl(result.projectId ? '#btn-editor-reveal-file' : '#btn-editor-back-config');
         } else {
-          // El archivo se guardó en disco pero falló el registro: el borrador y la sesión siguen disponibles.
           state.exportState = 'exported_warning';
           state.exportTone = 'warning';
           state.exportMessage = savedMessage;
@@ -571,7 +1057,13 @@
           focusControl('#btn-editor-save-file');
         }
       } catch {
-        if (!isCurrent()) return;
+        if (!isCurrent()) {
+          if (saveContext.sessionId) {
+            await bridge.closeEditor?.({ sessionId: saveContext.sessionId }).catch(() => {});
+            if (typeof onSessionClosed === 'function') onSessionClosed(saveContext.sessionId);
+          }
+          return;
+        }
         state.exportState = 'ready';
         state.exportTone = 'error';
         state.exportMessage = 'No se pudo guardar el archivo. Inténtalo nuevamente.';
@@ -755,10 +1247,11 @@
         }
         const activeItem = State.getActiveItem(state);
         if (!activeItem) return;
+        const adapter = Adapters.getAdapter(state.activity.activityType);
 
         if (action === 'set-item-text') {
           const field = target.dataset.field;
-          const maxLen = field === 'question' || field === 'statement' ? state.limits.question : state.limits.feedback;
+          const maxLen = adapter.fieldLimits[field] || state.limits.feedback;
           const val = String(target.value || '').slice(0, maxLen);
           if (target.value !== val) target.value = val;
           applyLocalEdit({ type: 'setItemText', itemId: activeItem.id, field, text: val });
@@ -766,7 +1259,8 @@
         }
         if (action === 'set-option-text') {
           const optionId = target.dataset.optionId;
-          const val = String(target.value || '').slice(0, state.limits.option);
+          const maxLen = adapter.optionMaxLength || state.limits.option;
+          const val = String(target.value || '').slice(0, maxLen);
           if (target.value !== val) target.value = val;
           applyLocalEdit({ type: 'setOptionText', itemId: activeItem.id, optionId, text: val });
         }
@@ -833,6 +1327,15 @@
           case 'remove-item':
             void handleRemoveItem();
             break;
+          case 'add-distractor':
+            void handleAddDistractor();
+            break;
+          case 'remove-distractor':
+            void handleRemoveDistractor(btn.dataset.optionId);
+            break;
+          case 'open-regenerate-item':
+            void handleOpenRegenerateItem();
+            break;
           case 'go-first-error':
             goToFirstError();
             break;
@@ -870,9 +1373,12 @@
     }
 
     function mountSession(sessionDto, options = {}) {
+      const prevEphemeral = [...(state?.ephemeralDocs || [])];
+      if (prevEphemeral.length > 0) void releaseEphemeralDocs(prevEphemeral);
       contextToken++;
       if (typeof options.onBack === 'function') backCallback = options.onBack;
       openSourceCallback = typeof options.onOpenSource === 'function' ? options.onOpenSource : onOpenSource;
+      activeDocIdsCallback = typeof options.getActiveDocumentIds === 'function' ? options.getActiveDocumentIds : getActiveDocumentIds;
       state = State.createEditorState({
         ...sessionDto,
         origin: options.origin || sessionDto?.origin || 'wizard',
@@ -893,6 +1399,9 @@
 
     async function closeSession({ flushFirst = true } = {}) {
       const closingSessionId = state.sessionId;
+      const deferServerClose = state.exportState === 'saving_file';
+      const toRelease = [...(state.ephemeralDocs || [])];
+      state.ephemeralDocs = [];
       if (state.exportState === 'preparing') {
         try { await getApi()?.cancelGeneration?.(); } catch {}
       }
@@ -909,7 +1418,10 @@
         resizeObserver = null;
       }
       state = State.createEditorState(null);
-      if (closingSessionId) {
+      if (toRelease.length > 0) {
+        await releaseEphemeralDocs(toRelease);
+      }
+      if (closingSessionId && !deferServerClose) {
         try {
           await getApi()?.closeEditor?.({ sessionId: closingSessionId });
         } catch {

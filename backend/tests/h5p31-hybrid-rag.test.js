@@ -322,10 +322,16 @@ test('H5P-31 CA-5/CA-6: prompts distinguen full-context y rag-bm25, IPC valida c
   const owner = createSender();
   const bigText = makeTopicBlock('Tema', 'Contenido extenso para activar ragWorker en prueba de cancelación.', 1400);
   let geminiCalled = false;
+  const fakeSessionId = randomUUID();
+  const fakeSession = { id: fakeSessionId, draftId: 'draft-hang', courseId: 'unassigned', busy: false };
   const genWithHang = createH5PGeneration({
     inspection: { getDocument: () => ({ name: 'grande.txt', fullText: bigText, text: bigText, extension: '.txt', sections: [] }) },
     storage: { getApiKey: () => 'AIza-test' },
     RagWorkerClass: HangingRagWorker,
+    editor: {
+      getSession: (_s, sid) => sid === fakeSessionId ? fakeSession : null,
+      setSessionBusy: (_s, sid, busy) => { if (sid === fakeSessionId) fakeSession.busy = busy; }
+    },
     generate: async () => { geminiCalled = true; return []; }
   });
 
@@ -333,7 +339,8 @@ test('H5P-31 CA-5/CA-6: prompts distinguen full-context y rag-bm25, IPC valida c
     documentIds: [validId],
     activityType: 'flashcards',
     questionCount: 2,
-    instructions: ''
+    instructions: '',
+    sessionId: fakeSessionId
   }, { sender: owner });
   await new Promise(resolve => setTimeout(resolve, 10));
   const cancelRes = await genWithHang.cancelGeneration({}, { sender: owner });

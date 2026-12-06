@@ -15,29 +15,61 @@ const { generateQuestionsFromChunk, validateQuestions } = require('../llmClient'
 const documentId = '01234567-89ab-4cde-8fab-0123456789ab';
 const questions = [{ pregunta: '¿Qué es <H5P>?', opciones: ['Una actividad', 'Otra', 'Tercera', 'Cuarta'], respuestaCorrecta: 'Una actividad', retroalimentacion: 'Una actividad <interactiva> & formativa; @score y @total son texto.' }];
 const singleChoiceItems = [{ pregunta: '¿Qué es <H5P>?', opciones: ['Una actividad', 'Otra', 'Tercera', 'Cuarta'], respuestaCorrecta: 'Una actividad' }];
-const directRequest = { documentIds: [documentId], activityType: 'singlechoiceset', questionCount: 1, instructions: '' };
+const singleChoiceRequest = { documentIds: [documentId], activityType: 'singlechoiceset', questionCount: 1, instructions: '' };
 const mvpRequest = { documentIds: [documentId], activityType: 'multiple-choice', questionCount: 1, instructions: '' };
 const sender = () => Object.assign(new EventEmitter(), { isDestroyed: () => false });
 
-function setupDirect(opts = {}) {
-  const owner = sender();
-  const doc = { name: 'apunte.txt', text: 'Texto privado del apunte' };
+function createMemoryEditorialStorage(overrides = {}) {
+  const drafts = [{ id: 'draft-mem-1', courseId: 'curso', files: [] }];
+  const editorial = new Map();
   const projects = [];
-  const storage = {
+  const base = {
     getApiKey: () => 'clave-privada',
     getCourseById: () => ({ id: 'curso' }),
-    saveProject: project => { projects.push(project); return { id: 'proj-1', ...project }; }
+    getDrafts: () => drafts.map(d => ({ ...d })),
+    getEditorialDraft: id => editorial.get(id) || null,
+    saveEditorialDraft: (id, payload) => { editorial.set(id, structuredClone(payload)); return true; },
+    deleteDraft: () => true,
+    saveProject: project => { const record = { id: 'proj-1', ...project }; projects.push(record); return record; },
+    saveExportedProject: project => {
+      if (typeof overrides.saveProject === 'function') return overrides.saveProject(project);
+      const record = { id: 'proj-1', ...project };
+      projects.push(record);
+      return record;
+    },
+    ...overrides
   };
+  return { storage: base, projects };
+}
+
+async function setupSingleChoice(opts = {}) {
+  const owner = sender();
+  const doc = { name: 'apunte.txt', text: 'Texto privado del apunte' };
+  const { storage, projects } = createMemoryEditorialStorage(opts.storage || {});
+  const editor = createH5PEditor({ storage });
   const generation = createH5PGeneration({
     inspection: { getDocument: (s, id) => s === owner && id === documentId ? doc : undefined },
     WorkerClass: opts.WorkerClass,
-    storage: { ...storage, ...opts.storage },
+    storage,
     dialog: opts.dialog || {},
     BrowserWindow: { fromWebContents: () => ({}) },
     app: opts.app || { getPath: () => os.tmpdir() },
-    generate: opts.generate || (async () => singleChoiceItems)
+    generate: opts.generate || (async () => singleChoiceItems),
+    notify: opts.notify,
+    editor
   });
-  return { generation, owner, projects };
+  const opened = await editor.openEditor({ draftId: 'draft-mem-1' }, { sender: owner });
+  const request = { ...singleChoiceRequest, sessionId: opened.sessionId };
+  async function generateAndPrepare(req = request) {
+    const generated = await generation.generateH5P(req, { sender: owner });
+    if (generated.status !== 'ok') return { generated, prepared: null };
+    const prepared = await generation.prepareReviewed({
+      sessionId: req.sessionId,
+      expectedRevision: generated.activity.revision
+    }, { sender: owner });
+    return { generated, prepared };
+  }
+  return { generation, editor, owner, projects, sessionId: opened.sessionId, request, generateAndPrepare };
 }
 
 function setupEditorial(t, opts = {}) {
@@ -153,20 +185,23 @@ test('el paquete elimina etiquetas de Gemini y conserva la opción correcta', as
 test('cancelación no crea archivo; fallo de registro reconoce archivo guardado', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'h5p-generation-test-')); t.after(() => fs.rm(dir, { recursive: true, force: true }));
   let cancel = true; const destination = path.join(dir, 'actividad.h5p');
-  const { generation, owner } = setupDirect({ storage: { saveProject: () => { throw new Error('privado'); } }, dialog: { showSaveDialog: async () => cancel ? { canceled: true } : { filePath: destination } } });
-  const result = await generation.generateH5P(directRequest, { sender: owner });
-  assert.equal((await generation.saveH5PFile({ packageId: result.packageId, suggestedName: 'actividad' }, { sender: owner })).status, 'cancelled');
+  const { generation, owner, generateAndPrepare } = await setupSingleChoice({
+    storage: { saveExportedProject: () => { throw new Error('privado'); } },
+    dialog: { showSaveDialog: async () => cancel ? { canceled: true } : { filePath: destination } }
+  });
+  const { prepared } = await generateAndPrepare();
+  assert.equal((await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'actividad' }, { sender: owner })).status, 'cancelled');
   assert.deepEqual(await fs.readdir(dir), []); cancel = false;
-  const saved = await generation.saveH5PFile({ packageId: result.packageId, suggestedName: 'actividad' }, { sender: owner });
+  const saved = await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'actividad' }, { sender: owner });
   assert.equal(saved.status, 'ok'); assert.equal(saved.projectSaved, false); assert.ok((await fs.stat(destination)).size);
 });
 
 test('rechaza documentos ajenos, clave ausente y respuesta inválida sin filtrar secretos', async () => {
-  const missing = setupDirect({ storage: { getApiKey: () => '' } });
-  assert.equal((await missing.generation.generateH5P(directRequest, { sender: missing.owner })).code, 'MISSING_KEY');
-  assert.equal((await missing.generation.generateH5P(directRequest, { sender: sender() })).code, 'DOCUMENT_NOT_FOUND');
-  const malformed = setupDirect({ generate: async () => { throw new Error('INVALID_RESPONSE'); } });
-  assert.equal((await malformed.generation.generateH5P(directRequest, { sender: malformed.owner })).code, 'INVALID_RESPONSE');
+  const missing = await setupSingleChoice({ storage: { getApiKey: () => '' } });
+  assert.equal((await missing.generation.generateH5P(missing.request, { sender: missing.owner })).code, 'MISSING_KEY');
+  assert.equal((await missing.generation.generateH5P(missing.request, { sender: sender() })).code, 'SESSION_NOT_FOUND');
+  const malformed = await setupSingleChoice({ generate: async () => { throw new Error('INVALID_RESPONSE'); } });
+  assert.equal((await malformed.generation.generateH5P(malformed.request, { sender: malformed.owner })).code, 'INVALID_RESPONSE');
 });
 
 test('cliente Gemini comprueba esquema sin devolver la clave', async () => {
@@ -177,51 +212,55 @@ test('cliente Gemini comprueba esquema sin devolver la clave', async () => {
 });
 
 test('libera el paquete al navegar y rechaza documentos modificados durante la generación', async () => {
-  const { generation, owner } = setupDirect();
-  const result = await generation.generateH5P(directRequest, { sender: owner });
+  const { generation, owner, generateAndPrepare } = await setupSingleChoice();
+  const { prepared } = await generateAndPrepare();
   owner.emit('did-start-navigation', {}, 'file:', false, true);
-  assert.equal((await generation.saveH5PFile({ packageId: result.packageId, suggestedName: 'actividad' }, { sender: owner })).code, 'NOT_FOUND');
+  assert.equal((await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'actividad' }, { sender: owner })).code, 'NOT_FOUND');
   let done; let present = true;
   const target = sender();
   const doc = { text: 'texto' };
+  const { storage } = createMemoryEditorialStorage();
+  const editor = createH5PEditor({ storage });
+  const opened = await editor.openEditor({ draftId: 'draft-mem-1' }, { sender: target });
   const service = createH5PGeneration({
     inspection: { getDocument: () => present ? doc : undefined },
-    storage: { getApiKey: () => 'key' }, dialog: {}, BrowserWindow: {}, app: {},
+    storage, dialog: {}, BrowserWindow: {}, app: {}, editor,
     generate: () => new Promise(resolve => { done = resolve; })
   });
-  const pending = service.generateH5P(directRequest, { sender: target });
+  const pending = service.generateH5P({ ...singleChoiceRequest, sessionId: opened.sessionId }, { sender: target });
   present = false; done(singleChoiceItems);
   assert.equal((await pending).code, 'DOCUMENT_NOT_FOUND');
 });
 
 test('errores de escritura no registran proyectos ni exponen el error', async () => {
   const destination = '/carpeta-inexistente/actividad.h5p';
-  const { generation, owner, projects } = setupDirect({ dialog: { showSaveDialog: async () => ({ filePath: destination }) } });
-  const generated = await generation.generateH5P(directRequest, { sender: owner });
-  const result = await generation.saveH5PFile({ packageId: generated.packageId, suggestedName: 'actividad' }, { sender: owner });
+  const { generation, owner, projects, generateAndPrepare } = await setupSingleChoice({ dialog: { showSaveDialog: async () => ({ filePath: destination }) } });
+  const { prepared } = await generateAndPrepare();
+  const result = await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'actividad' }, { sender: owner });
   assert.equal(result.code, 'SAVE_FAILED'); assert.equal(projects.length, 0); assert.doesNotMatch(JSON.stringify(result), /carpeta-inexistente/);
 });
 
 test('IPC diferencia fallos de red, servicio, timeout y empaquetado sin revelar excepciones', async () => {
   for (const code of ['NETWORK_ERROR', 'SERVICE_UNAVAILABLE', 'API_REQUEST_FAILED', 'GENERATION_TIMEOUT']) {
-    const { generation, owner } = setupDirect({ generate: async () => { throw new Error(code); } });
-    const result = await generation.generateH5P(directRequest, { sender: owner });
+    const { generation, owner, request } = await setupSingleChoice({ generate: async () => { throw new Error(code); } });
+    const result = await generation.generateH5P(request, { sender: owner });
     assert.equal(result.code, code); assert.ok(result.message);
   }
   class FailedWorker extends EventEmitter {
     constructor() { super(); queueMicrotask(() => this.emit('error', new Error('ruta y contenido privados'))); }
     async terminate() {}
   }
-  const { generation, owner } = setupDirect({ WorkerClass: FailedWorker });
-  const result = await generation.generateH5P(directRequest, { sender: owner });
-  assert.equal(result.code, 'PACKAGE_FAILED');
-  assert.doesNotMatch(JSON.stringify(result), /privados|conexión/);
+  const { generateAndPrepare } = await setupSingleChoice({ WorkerClass: FailedWorker });
+  const { generated, prepared } = await generateAndPrepare();
+  assert.equal(generated.status, 'ok');
+  assert.equal(prepared.code, 'PACKAGE_FAILED');
+  assert.doesNotMatch(JSON.stringify(prepared), /privados|conexión/);
 });
 
 test('IPC expone solo motivos de validación conocidos y nunca detalles del proveedor', async () => {
   for (const reason of ['COUNT', 'DUPLICATE_OPTIONS', 'CORRECT_ANSWER', 'FEEDBACK', 'dato privado']) {
-    const { generation, owner } = setupDirect({ generate: async () => { throw Object.assign(new Error('INVALID_RESPONSE'), { reason, raw: 'contenido privado' }); } });
-    const result = await generation.generateH5P(directRequest, { sender: owner });
+    const { generation, owner, request } = await setupSingleChoice({ generate: async () => { throw Object.assign(new Error('INVALID_RESPONSE'), { reason, raw: 'contenido privado' }); } });
+    const result = await generation.generateH5P(request, { sender: owner });
     assert.equal(result.code, 'INVALID_RESPONSE');
     assert.equal(result.reason, reason === 'dato privado' ? undefined : reason);
     assert.doesNotMatch(JSON.stringify(result), /dato privado|contenido privado/);
@@ -229,15 +268,15 @@ test('IPC expone solo motivos de validación conocidos y nunca detalles del prov
 });
 
 test('H5P-34 (BUG-14): distingue fallo de safeStorage, exige extensión .h5p con mensaje claro y tolera fallo de getPath("documents")', async t => {
-  const failingKey = setupDirect({ storage: { getApiKey: () => { throw new Error('llavero bloqueado'); } } });
-  const keyResult = await failingKey.generation.generateH5P(directRequest, { sender: failingKey.owner });
+  const failingKey = await setupSingleChoice({ storage: { getApiKey: () => { throw new Error('llavero bloqueado'); } } });
+  const keyResult = await failingKey.generation.generateH5P(failingKey.request, { sender: failingKey.owner });
   assert.equal(keyResult.code, 'SECURE_STORAGE_UNAVAILABLE');
   assert.doesNotMatch(keyResult.message, /llavero bloqueado/);
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'h5p-bug14-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   let capturedDefaultPath = '';
-  const { generation, owner } = setupDirect({
+  const { generation, owner, generateAndPrepare } = await setupSingleChoice({
     app: { getPath: name => { if (name === 'documents') throw new Error('no documents'); return dir; } },
     dialog: {
       showSaveDialog: async (_win, opts) => {
@@ -246,9 +285,9 @@ test('H5P-34 (BUG-14): distingue fallo de safeStorage, exige extensión .h5p con
       }
     }
   });
-  const generated = await generation.generateH5P(directRequest, { sender: owner });
-  assert.equal(generated.status, 'ok');
-  const saveResult = await generation.saveH5PFile({ packageId: generated.packageId, suggestedName: 'actividad' }, { sender: owner });
+  const { prepared } = await generateAndPrepare();
+  assert.equal(prepared.status, 'ok');
+  const saveResult = await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'actividad' }, { sender: owner });
   assert.equal(saveResult.code, 'SAVE_FAILED');
   assert.match(saveResult.message, /\.h5p/);
   assert.equal(path.dirname(capturedDefaultPath), dir);
@@ -258,7 +297,7 @@ test('H5P-33 (BUG-08): cancelGeneration aborta la generación en curso, libera B
   let calls = 0;
   let started;
   const startedPromise = new Promise(resolve => { started = resolve; });
-  const { generation, owner } = setupDirect({
+  const { generation, owner, request } = await setupSingleChoice({
     generate: (_source, _key, _instructions, _count, options) => {
       calls++;
       if (calls === 1) {
@@ -274,16 +313,16 @@ test('H5P-33 (BUG-08): cancelGeneration aborta la generación en curso, libera B
   // Sin operación activa devuelve cancelled: false
   assert.deepEqual(await generation.cancelGeneration({}, { sender: owner }), { status: 'ok', cancelled: false });
 
-  const inFlight = generation.generateH5P(directRequest, { sender: owner });
+  const inFlight = generation.generateH5P(request, { sender: owner });
   await startedPromise;
   // Mientras corre, otra generación recibe BUSY
-  assert.equal((await generation.generateH5P(directRequest, { sender: owner })).code, 'BUSY');
+  assert.equal((await generation.generateH5P(request, { sender: owner })).code, 'BUSY');
   // Al cancelar, aborta limpiamente sin cerrar la sesión de la ventana
   assert.deepEqual(await generation.cancelGeneration({}, { sender: owner }), { status: 'ok', cancelled: true });
   assert.equal((await inFlight).code, 'GENERATION_CANCELLED');
 
   // Inmediatamente después, una nueva generación en la misma ventana funciona sin BUSY
-  const retry = await generation.generateH5P(directRequest, { sender: owner });
+  const retry = await generation.generateH5P(request, { sender: owner });
   assert.equal(retry.status, 'ok');
   assert.equal(retry.questionCount, 1);
 });
@@ -300,34 +339,43 @@ test('H5P-22: registra sourceFiles (solo nombres), devuelve projectId opaco y no
   ]);
   const projects = [];
   let dialogChoice = { canceled: false, filePath: destination };
+  const { storage } = createMemoryEditorialStorage({
+    getCourseById: id => id === 'curso-bio' ? { id: 'curso-bio' } : null,
+    saveExportedProject: project => {
+      const record = { id: 'proj-h5p22-1', ...project };
+      projects.push(record);
+      return record;
+    }
+  });
+  const editor = createH5PEditor({ storage });
   const generation = createH5PGeneration({
     inspection: { getDocument: (s, id) => s === owner ? docs.get(id) : undefined },
-    storage: {
-      getApiKey: () => 'clave-privada',
-      getCourseById: id => id === 'curso-bio' ? { id: 'curso-bio' } : null,
-      saveProject: project => {
-        const record = { id: 'proj-h5p22-1', ...project };
-        projects.push(record);
-        return record;
-      }
-    },
+    storage,
     dialog: { showSaveDialog: async () => dialogChoice },
     BrowserWindow: { fromWebContents: () => ({}) },
     app: { getPath: () => dir },
-    generate: async () => singleChoiceItems
+    generate: async () => singleChoiceItems,
+    editor
   });
 
+  const opened = await editor.openEditor({ draftId: 'draft-mem-1' }, { sender: owner });
   const generated = await generation.generateH5P({
     documentIds: [documentId, secondDocId],
     activityType: 'singlechoiceset',
     questionCount: 1,
-    instructions: 'Instrucciones privadas del docente'
+    instructions: 'Instrucciones privadas del docente',
+    sessionId: opened.sessionId
   }, { sender: owner });
   assert.equal(generated.status, 'ok');
+  const prepared = await generation.prepareReviewed({
+    sessionId: opened.sessionId,
+    expectedRevision: generated.activity.revision
+  }, { sender: owner });
+  assert.equal(prepared.status, 'ok');
 
   // Ramo inexistente rechaza antes de abrir diálogo o escribir archivo
   const invalidCourse = await generation.saveH5PFile({
-    packageId: generated.packageId,
+    packageId: prepared.packageId,
     suggestedName: 'evaluacion-u1',
     courseId: 'ramo-inexistente'
   }, { sender: owner });
@@ -335,9 +383,20 @@ test('H5P-22: registra sourceFiles (solo nombres), devuelve projectId opaco y no
   assert.equal(projects.length, 0);
   assert.deepEqual(await fs.readdir(dir), []);
 
+  // Cancelación previa no genera ningún registro ni cierra el paquete
+  dialogChoice = { canceled: true };
+  const cancelled = await generation.saveH5PFile({
+    packageId: prepared.packageId,
+    suggestedName: 'evaluacion-u1',
+    courseId: 'curso-bio'
+  }, { sender: owner });
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(projects.length, 0);
+
   // Guardado confirmado escribe .h5p, registra sourceFiles sin texto/instrucciones y retorna projectId
+  dialogChoice = { canceled: false, filePath: destination };
   const saved = await generation.saveH5PFile({
-    packageId: generated.packageId,
+    packageId: prepared.packageId,
     suggestedName: 'evaluacion-u1.h5p',
     courseId: 'curso-bio'
   }, { sender: owner });
@@ -355,16 +414,6 @@ test('H5P-22: registra sourceFiles (solo nombres), devuelve projectId opaco y no
   ]);
   assert.equal(JSON.stringify(projects[0]).includes('secreto'), false);
   assert.equal(JSON.stringify(projects[0]).includes('Instrucciones privadas'), false);
-
-  // Cancelación posterior no genera un segundo registro
-  dialogChoice = { canceled: true };
-  const cancelled = await generation.saveH5PFile({
-    packageId: generated.packageId,
-    suggestedName: 'evaluacion-u1',
-    courseId: 'curso-bio'
-  }, { sender: owner });
-  assert.equal(cancelled.status, 'cancelled');
-  assert.equal(projects.length, 1);
 });
 
 test('H5P-27: notifica eventos útiles de generación y guardado sin datos sensibles ni duplicados en cancelaciones', async t => {
@@ -378,13 +427,14 @@ test('H5P-27: notifica eventos útiles de generación y guardado sin datos sensi
   const abortStarted = new Promise(resolve => { abortReady = resolve; });
   const owner = sender();
   const doc = { name: 'apunte-privado.pdf', text: 'Contenido privado del examen' };
+  const { storage } = createMemoryEditorialStorage({
+    getApiKey: () => mode === 'missing-key' ? '' : 'AIza-clave-secreta',
+    saveExportedProject: project => ({ id: 'proj-27', ...project })
+  });
+  const editor = createH5PEditor({ storage });
   const generation = createH5PGeneration({
     inspection: { getDocument: (s, id) => s === owner && id === documentId ? doc : undefined },
-    storage: {
-      getApiKey: () => mode === 'missing-key' ? '' : 'AIza-clave-secreta',
-      getCourseById: () => ({ id: 'curso' }),
-      saveProject: project => ({ id: 'proj-27', ...project })
-    },
+    storage,
     dialog: {
       showSaveDialog: async () => {
         if (dialogMode === 'cancel') return { canceled: true };
@@ -404,50 +454,60 @@ test('H5P-27: notifica eventos útiles de generación y guardado sin datos sensi
       }
       return Promise.resolve(singleChoiceItems);
     },
-    notify: (_event, body) => { notifications.push(body); }
+    notify: (_event, body) => { notifications.push(body); },
+    editor
   });
+
+  const opened = await editor.openEditor({ draftId: 'draft-mem-1' }, { sender: owner });
+  const req = { ...singleChoiceRequest, sessionId: opened.sessionId };
 
   // 1) Pre-validación (clave ausente) no dispara notificación nativa
   mode = 'missing-key';
-  assert.equal((await generation.generateH5P(directRequest, { sender: owner })).code, 'MISSING_KEY');
+  assert.equal((await generation.generateH5P(req, { sender: owner })).code, 'MISSING_KEY');
   assert.deepEqual(notifications, []);
 
   // 2) Fallo remoto dispara notificación fija sin datos sensibles
   mode = 'network';
-  assert.equal((await generation.generateH5P({ ...directRequest, instructions: 'Instrucción privada' }, { sender: owner })).code, 'NETWORK_ERROR');
+  assert.equal((await generation.generateH5P({ ...req, instructions: 'Instrucción privada' }, { sender: owner })).code, 'NETWORK_ERROR');
   assert.deepEqual(notifications, ['No se pudo completar la generación H5P.']);
 
   // 3) Cancelación voluntaria no dispara notificación nativa
   mode = 'slow';
-  const pending = generation.generateH5P(directRequest, { sender: owner });
+  const pending = generation.generateH5P(req, { sender: owner });
   await abortStarted;
   await generation.cancelGeneration({}, { sender: owner });
   assert.equal((await pending).code, 'GENERATION_CANCELLED');
   assert.equal(notifications.length, 1);
 
-  // 4) Éxito en generación dispara notificación fija
+  // 4) Éxito en generación editable dispara notificación fija
   mode = 'ok';
-  const generated = await generation.generateH5P({ ...directRequest, instructions: 'Instrucción privada' }, { sender: owner });
+  const generated = await generation.generateH5P({ ...req, instructions: 'Instrucción privada' }, { sender: owner });
   assert.equal(generated.status, 'ok');
   assert.deepEqual(notifications, [
     'No se pudo completar la generación H5P.',
-    'Actividad H5P lista para guardar.'
+    'Actividad H5P lista para revisar.'
   ]);
+
+  const prepared = await generation.prepareReviewed({
+    sessionId: opened.sessionId,
+    expectedRevision: generated.activity.revision
+  }, { sender: owner });
+  assert.equal(prepared.status, 'ok');
 
   // 5) Guardado cancelado o fallido no dispara notificación nativa; guardado exitoso sí
   dialogMode = 'cancel';
-  assert.equal((await generation.saveH5PFile({ packageId: generated.packageId, suggestedName: 'examen-secreto' }, { sender: owner })).status, 'cancelled');
+  assert.equal((await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'examen-secreto' }, { sender: owner })).status, 'cancelled');
   assert.equal(notifications.length, 2);
 
   dialogMode = 'fail';
-  assert.equal((await generation.saveH5PFile({ packageId: generated.packageId, suggestedName: 'examen-secreto' }, { sender: owner })).code, 'SAVE_FAILED');
+  assert.equal((await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'examen-secreto' }, { sender: owner })).code, 'SAVE_FAILED');
   assert.equal(notifications.length, 2);
 
   dialogMode = 'ok';
-  assert.equal((await generation.saveH5PFile({ packageId: generated.packageId, suggestedName: 'examen-secreto' }, { sender: owner })).status, 'ok');
+  assert.equal((await generation.saveH5PFile({ packageId: prepared.packageId, suggestedName: 'examen-secreto' }, { sender: owner })).status, 'ok');
   assert.deepEqual(notifications, [
     'No se pudo completar la generación H5P.',
-    'Actividad H5P lista para guardar.',
+    'Actividad H5P lista para revisar.',
     'Archivo H5P guardado.'
   ]);
 
@@ -456,16 +516,13 @@ test('H5P-27: notifica eventos útiles de generación y guardado sin datos sensi
   assert.doesNotMatch(serialized, /AIza|privado|secreto|apunte|examen/i);
 
   // 6) Un fallo en el callback notify nunca interrumpe generación ni guardado
-  const resilient = createH5PGeneration({
-    inspection: { getDocument: (s, id) => s === owner && id === documentId ? doc : undefined },
-    storage: { getApiKey: () => 'clave', getCourseById: () => ({ id: 'curso' }), saveProject: () => ({ id: 'p' }) },
+  const resilient = await setupSingleChoice({
     dialog: { showSaveDialog: async () => ({ canceled: false, filePath: destination }) },
-    BrowserWindow: { fromWebContents: () => ({}) },
     app: { getPath: () => dir },
-    generate: async () => singleChoiceItems,
     notify: () => { throw new Error('notification daemon down'); }
   });
-  const okGen = await resilient.generateH5P(directRequest, { sender: owner });
+  const { generated: okGen, prepared: okPrep } = await resilient.generateAndPrepare();
   assert.equal(okGen.status, 'ok');
-  assert.equal((await resilient.saveH5PFile({ packageId: okGen.packageId, suggestedName: 'examen' }, { sender: owner })).status, 'ok');
+  assert.equal(okPrep.status, 'ok');
+  assert.equal((await resilient.generation.saveH5PFile({ packageId: okPrep.packageId, suggestedName: 'examen' }, { sender: resilient.owner })).status, 'ok');
 });

@@ -60,6 +60,8 @@ contextBridge.exposeInMainWorld('academicAPI', {
   updateEditor: (request) => ipcRenderer.invoke('h5p:update-editor', request),
   closeEditor: (request) => ipcRenderer.invoke('h5p:close-editor', request),
   prepareReviewedH5P: (request) => ipcRenderer.invoke('h5p:prepare-reviewed', request),
+  regenerateEditorItem: (request) => ipcRenderer.invoke('h5p:regenerate-item', request),
+  resolveEditorRegeneration: (request) => ipcRenderer.invoke('h5p:resolve-regeneration', request),
 
   // Enlaces Externos
   openExternalUrl: (url) => ipcRenderer.invoke('app:openExternalUrl', url)

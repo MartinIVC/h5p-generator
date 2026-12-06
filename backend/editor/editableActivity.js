@@ -9,6 +9,7 @@ const {
   compactEvidenceCatalogForStorage,
   isValidEvidenceEnvelope
 } = require('../evidence');
+const { getFormatAdapter } = require('./formatAdapters');
 
 const EDITABLE_ACTIVITY_SCHEMA_VERSION = 1;
 const MAX_EDITABLE_TITLE_LENGTH = 180;
@@ -17,64 +18,31 @@ function normalizeEditableTitle(title) {
   return title.trim().replace(/(?:\s*\.h5p)+$/i, '').replace(/\s+/g, ' ').trim();
 }
 
-const choiceAdapter = {
-  fromGenerated({ pregunta, opciones, respuestaCorrecta, retroalimentacion }) {
-    const options = opciones.map(text => ({ id: randomUUID(), text }));
-    const correctIndex = opciones.indexOf(respuestaCorrecta);
-    return {
-      id: randomUUID(),
-      question: pregunta,
-      options,
-      correctOptionId: options[correctIndex].id,
-      feedback: retroalimentacion
-    };
-  },
-  toPackageItem({ question, options, correctOptionId, feedback }) {
-    const correctOption = options.find(option => option.id === correctOptionId);
-    if (!correctOption) throw invalidResponse('CORRECT_ANSWER');
-    return {
-      pregunta: question,
-      opciones: options.map(option => option.text),
-      respuestaCorrecta: correctOption.text,
-      retroalimentacion: feedback
-    };
+function createEditableItemFromGenerated(activityType, rawItem, { preserveId = null, evidenceIds = null, evidenceStatus = null } = {}) {
+  const canonical = resolveActivityType(activityType);
+  const adapter = getFormatAdapter(canonical);
+  let stripped = rawItem;
+  if (rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem) && Object.hasOwn(rawItem, 'evidenciaIds')) {
+    stripped = { ...rawItem };
+    delete stripped.evidenciaIds;
   }
-};
-
-const trueFalseAdapter = {
-  fromGenerated({ afirmacion, esVerdadera, retroalimentacionCorrecta, retroalimentacionIncorrecta }) {
-    return {
-      id: randomUUID(),
-      statement: afirmacion,
-      isTrue: esVerdadera,
-      feedbackOnCorrect: retroalimentacionCorrecta,
-      feedbackOnIncorrect: retroalimentacionIncorrecta
-    };
-  },
-  toPackageItem({ statement, isTrue, feedbackOnCorrect, feedbackOnIncorrect }) {
-    return {
-      afirmacion: statement,
-      esVerdadera: isTrue,
-      retroalimentacionCorrecta: feedbackOnCorrect,
-      retroalimentacionIncorrecta: feedbackOnIncorrect
-    };
+  const editable = adapter.fromGenerated(stripped);
+  if (typeof preserveId === 'string' && preserveId) {
+    editable.id = preserveId;
   }
-};
-
-const adapters = Object.freeze({
-  questionset: choiceAdapter,
-  multichoice: choiceAdapter,
-  truefalse: trueFalseAdapter
-});
-
-function getAdapter(activityType) {
-  if (!Object.hasOwn(adapters, activityType)) throw new Error('UNSUPPORTED_ACTIVITY_TYPE');
-  return adapters[activityType];
+  if (Array.isArray(evidenceIds)) {
+    editable.evidenceIds = [...evidenceIds];
+    editable.evidenceStatus = evidenceStatus || (evidenceIds.length > 0 ? 'needs_review' : 'insufficient');
+  } else if (typeof evidenceStatus === 'string') {
+    editable.evidenceIds = [];
+    editable.evidenceStatus = evidenceStatus;
+  }
+  return editable;
 }
 
 function createEditableActivity({ activityType, title, items, evidence = null }) {
   const canonical = resolveActivityType(activityType);
-  const adapter = getAdapter(canonical);
+  const adapter = getFormatAdapter(canonical);
   const rawItems = Array.isArray(items) ? items : null;
   const rawEvidenceByIndex = [];
   const strippedItems = rawItems
@@ -147,16 +115,17 @@ function createEditableActivity({ activityType, title, items, evidence = null })
   return activity;
 }
 
-// Proyecta el modelo interno al contrato que valida el empaquetador.
+// Proyecta el modelo interno al contrato que valida el empaquetador (siempre excluye id, reviewed y evidencia).
 function toPackageItems(activity) {
   if (activity.schemaVersion !== EDITABLE_ACTIVITY_SCHEMA_VERSION) throw invalidResponse('STRUCTURE');
-  return activity.items.map(getAdapter(activity.activityType).toPackageItem);
+  return activity.items.map(getFormatAdapter(activity.activityType).toPackageItem);
 }
 
 module.exports = {
   EDITABLE_ACTIVITY_SCHEMA_VERSION,
   MAX_EDITABLE_TITLE_LENGTH,
   createEditableActivity,
+  createEditableItemFromGenerated,
   normalizeEditableTitle,
   toPackageItems
 };
