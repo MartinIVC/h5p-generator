@@ -150,6 +150,101 @@ function formatContextWithEvidence(sources, fragments) {
   return `Fuentes de referencia:\n${headerLines.join('\n')}\n\nFragmentos numerados:\n${bodyBlocks.join('\n\n')}`;
 }
 
+function extractMarkdownSectionsFromText(fullText) {
+  if (typeof fullText !== 'string' || !fullText.trim()) return [];
+  const headingRegex = /^(?:\s{0,3})#{1,6}\s+(.+?)\s*#*\s*$/gm;
+  const matches = [];
+  let match;
+  while ((match = headingRegex.exec(fullText)) !== null) {
+    matches.push({ index: match.index, title: sanitizeSection(match[1]) });
+  }
+  if (matches.length === 0) return [];
+
+  const sections = [];
+  if (matches[0].index > 0) {
+    const preRaw = fullText.slice(0, matches[0].index);
+    const preTrim = preRaw.trim();
+    if (preTrim) {
+      const lead = preRaw.indexOf(preTrim);
+      sections.push({ text: preTrim, page: null, section: null, startOffset: lead, endOffset: lead + preTrim.length });
+    }
+  }
+  for (let i = 0; i < matches.length; i++) {
+    const start = matches[i].index;
+    const end = i + 1 < matches.length ? matches[i + 1].index : fullText.length;
+    const rawSlice = fullText.slice(start, end);
+    const trimmed = rawSlice.trim();
+    if (!trimmed) continue;
+    const lead = rawSlice.indexOf(trimmed);
+    sections.push({
+      text: trimmed,
+      page: null,
+      section: matches[i].title,
+      startOffset: start + lead,
+      endOffset: start + lead + trimmed.length
+    });
+  }
+  return sections;
+}
+
+function normalizeDocumentSections(doc, text, name) {
+  const rawSections = Array.isArray(doc?.sections) ? doc.sections : [];
+  if (rawSections.length > 0) {
+    const mapped = [];
+    for (const sec of rawSections) {
+      if (!sec || typeof sec !== 'object') continue;
+      // Contrato H5P-20: { kind: 'page'|'sheet'|'slide', index, label, startOffset, endOffset, characterCount }
+      if (typeof sec.kind === 'string' && Number.isInteger(sec.startOffset) && Number.isInteger(sec.endOffset)) {
+        const slice = text.slice(sec.startOffset, sec.endOffset).trim();
+        if (!slice) continue;
+        const page = sec.kind === 'page' && Number.isInteger(sec.index) && sec.index >= 1 ? sec.index : null;
+        let section = null;
+        if (sec.kind === 'sheet') {
+          const cleanLabel = sanitizeSection(sec.label);
+          section = cleanLabel ? (/^Hoja\b/i.test(cleanLabel) ? cleanLabel : `Hoja: ${cleanLabel}`) : null;
+        } else if (sec.kind === 'slide') {
+          section = sanitizeSection(sec.label) || (Number.isInteger(sec.index) ? `Diapositiva ${sec.index}` : null);
+        } else if (sec.kind !== 'page') {
+          section = sanitizeSection(sec.label);
+        }
+        mapped.push({
+          text: slice,
+          page,
+          section,
+          startOffset: sec.startOffset,
+          endOffset: sec.endOffset
+        });
+        continue;
+      }
+      // Contrato directo usado en pruebas sintéticas: { text, page, section, startOffset, endOffset }
+      if (typeof sec.text === 'string' && sec.text.trim()) {
+        const trimmed = sec.text.trim();
+        const startOffset = Number.isInteger(sec.startOffset) && sec.startOffset >= 0 ? sec.startOffset : 0;
+        const endOffset = Number.isInteger(sec.endOffset) && sec.endOffset >= startOffset
+          ? sec.endOffset
+          : startOffset + trimmed.length;
+        mapped.push({
+          text: trimmed,
+          page: Number.isInteger(sec.page) && sec.page >= 1 ? sec.page : null,
+          section: sanitizeSection(sec.section),
+          startOffset,
+          endOffset
+        });
+      }
+    }
+    if (mapped.length > 0) return mapped;
+  }
+
+  const ext = typeof doc?.extension === 'string' ? doc.extension.toLowerCase() : '';
+  if (ext === '.md' || ext === 'md' || /\.md$/i.test(name)) {
+    const mdSections = extractMarkdownSectionsFromText(text);
+    if (mdSections.length > 0) return mdSections;
+  }
+
+  const trimmed = text.trim();
+  return trimmed ? [{ text: trimmed, page: null, section: null, startOffset: 0, endOffset: trimmed.length }] : [];
+}
+
 function buildEvidenceMapFromDocuments(documents, { mode = 'full-context', targetChars = TARGET_FRAGMENT_CHARS } = {}) {
   if (!Array.isArray(documents) || documents.length === 0 || documents.length > MAX_EVIDENCE_SOURCES) {
     throw new Error('INVALID_ARGUMENT');
@@ -157,14 +252,14 @@ function buildEvidenceMapFromDocuments(documents, { mode = 'full-context', targe
   const effectiveMode = EVIDENCE_MODES.includes(mode) ? mode : 'full-context';
 
   const normalizedDocs = documents.map((doc, idx) => {
-    const text = typeof doc?.text === 'string' ? doc.text : '';
-    const name = sanitizeDocumentName(doc?.name);
-    const rawSections = Array.isArray(doc?.sections) && doc.sections.length > 0
-      ? doc.sections.filter(sec => typeof sec?.text === 'string' && sec.text.trim())
-      : (text.trim() ? [{ text: text.trim(), page: null, section: null, startOffset: 0, endOffset: text.trim().length }] : []);
-    const pageCount = Number.isInteger(doc?.metadata?.pageCount) && doc.metadata.pageCount >= 1
-      ? doc.metadata.pageCount
-      : null;
+    const text = typeof doc?.fullText === 'string'
+      ? doc.fullText
+      : (typeof doc?.text === 'string' ? doc.text : '');
+    const name = sanitizeDocumentName(doc?.name || doc?.fileName);
+    const rawSections = normalizeDocumentSections(doc, text, name);
+    const reportedPages = Number.isInteger(doc?.numPages) && doc.numPages >= 1
+      ? doc.numPages
+      : (Number.isInteger(doc?.metadata?.pageCount) && doc.metadata.pageCount >= 1 ? doc.metadata.pageCount : null);
     const hasPageInfo = rawSections.some(sec => Number.isInteger(sec.page) && sec.page >= 1);
     const hasSectionInfo = rawSections.some(sec => Boolean(sanitizeSection(sec.section)));
     return {
@@ -174,7 +269,7 @@ function buildEvidenceMapFromDocuments(documents, { mode = 'full-context', targe
       sections: rawSections,
       hasPageInfo,
       hasSectionInfo,
-      pageCount: hasPageInfo ? (pageCount || Math.max(...rawSections.map(s => (Number.isInteger(s.page) ? s.page : 0)))) : null,
+      pageCount: hasPageInfo ? (reportedPages || Math.max(...rawSections.map(s => (Number.isInteger(s.page) ? s.page : 0)))) : null,
       charCount: text.length
     };
   });

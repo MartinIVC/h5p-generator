@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const XLSX = require('xlsx');
 const JSZip = require('jszip');
-const { extractDocumentWithMetadata, extractTextFromBuffer } = require('../chunker');
+const { extractDocumentFromBuffer, extractTextFromBuffer } = require('../chunker');
 const {
   MAX_EXCERPT_CHARS,
   buildEvidenceMapFromDocuments,
@@ -44,47 +44,49 @@ function makeMultiPagePdf(pageTexts) {
   return Buffer.from(`${pdf}trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`, 'latin1');
 }
 
-test('H5P-37 CA-1: extractDocumentWithMetadata conserva páginas reales en PDF, secciones en MD/XLSX y nunca inventa páginas en TXT', async () => {
+test('H5P-37 CA-1: buildEvidenceMapFromDocuments integra el contrato de H5P-20 (PDF, MD, XLSX, PPTX y TXT sin inventar páginas)', async () => {
   const pdfBuf = makeMultiPagePdf([
     'Primera pagina sobre redes neuronales.',
     'Segunda pagina sobre retropropagacion del error.'
   ]);
-  const pdfRes = await extractDocumentWithMetadata(pdfBuf, 'redes.pdf');
-  assert.equal(pdfRes.metadata.hasPageInfo, true);
-  assert.equal(pdfRes.metadata.pageCount, 2);
-  assert.equal(pdfRes.sections.length, 2);
-  assert.equal(pdfRes.sections[0].page, 1);
-  assert.equal(pdfRes.sections[1].page, 2);
-  assert.equal(pdfRes.sections[0].section, null);
-  assert.equal(pdfRes.text.slice(pdfRes.sections[1].startOffset, pdfRes.sections[1].endOffset), pdfRes.sections[1].text);
-  assert.equal(await extractTextFromBuffer(pdfBuf, 'redes.pdf'), pdfRes.text);
+  const pdfDoc = await extractDocumentFromBuffer(pdfBuf, 'redes.pdf');
+  assert.equal(pdfDoc.numPages, 2);
+  assert.equal(pdfDoc.sections.length, 2);
+  assert.equal(pdfDoc.sections[0].kind, 'page');
+  assert.equal(await extractTextFromBuffer(pdfBuf, 'redes.pdf'), pdfDoc.fullText);
+
+  const pdfMap = buildEvidenceMapFromDocuments([pdfDoc]);
+  assert.equal(pdfMap.evidence.sources[0].hasPageInfo, true);
+  assert.equal(pdfMap.evidence.sources[0].pageCount, 2);
+  assert.deepEqual(pdfMap.evidence.fragments.map(f => f.page), [1, 2]);
+  assert.equal(pdfMap.evidence.fragments[0].section, null);
 
   const txtBuf = Buffer.from('Apunte plano sin paginas.\n\nSegundo parrafo sobre estadistica descriptiva.');
-  const txtRes = await extractDocumentWithMetadata(txtBuf, 'apunte.txt');
-  assert.equal(txtRes.metadata.hasPageInfo, false);
-  assert.equal(txtRes.metadata.pageCount, null);
-  assert.equal(txtRes.sections.length, 1);
-  assert.equal(txtRes.sections[0].page, null);
-  assert.equal(txtRes.sections[0].section, null);
+  const txtDoc = await extractDocumentFromBuffer(txtBuf, 'apunte.txt');
+  const txtMap = buildEvidenceMapFromDocuments([txtDoc]);
+  assert.equal(txtMap.evidence.sources[0].hasPageInfo, false);
+  assert.equal(txtMap.evidence.sources[0].pageCount, null);
+  assert.equal(txtMap.evidence.fragments[0].page, null);
+  assert.equal(txtMap.evidence.fragments[0].section, null);
 
   const mdBuf = Buffer.from('# Unidad 1\n\nLa fotosintesis ocurre en cloroplastos.\n\n## Fase luminosa\n\nSe produce ATP y NADPH.');
-  const mdRes = await extractDocumentWithMetadata(mdBuf, 'biologia.md');
-  assert.equal(mdRes.metadata.hasPageInfo, false);
-  assert.equal(mdRes.metadata.hasSectionInfo, true);
-  assert.equal(mdRes.sections.length, 2);
-  assert.equal(mdRes.sections[0].page, null);
-  assert.equal(mdRes.sections[0].section, 'Unidad 1');
-  assert.equal(mdRes.sections[1].section, 'Fase luminosa');
+  const mdDoc = await extractDocumentFromBuffer(mdBuf, 'biologia.md');
+  const mdMap = buildEvidenceMapFromDocuments([mdDoc]);
+  assert.equal(mdMap.evidence.sources[0].hasPageInfo, false);
+  assert.equal(mdMap.evidence.sources[0].hasSectionInfo, true);
+  assert.deepEqual(mdMap.evidence.fragments.map(f => f.section), ['Unidad 1', 'Fase luminosa']);
+  assert.ok(mdMap.evidence.fragments.every(f => f.page === null));
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Tema', 'Horas'], ['Bases de datos', 4]]), 'Planificacion');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Evaluacion', 'Peso'], ['Proyecto', '40%']]), 'Rubrica');
   const xlsxBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-  const xlsxRes = await extractDocumentWithMetadata(xlsxBuf, 'programa.xlsx');
-  assert.equal(xlsxRes.metadata.hasPageInfo, false);
-  assert.equal(xlsxRes.metadata.hasSectionInfo, true);
-  assert.deepEqual(xlsxRes.sections.map(s => s.section), ['Hoja: Planificacion', 'Hoja: Rubrica']);
-  assert.ok(xlsxRes.sections.every(s => s.page === null));
+  const xlsxDoc = await extractDocumentFromBuffer(xlsxBuf, 'programa.xlsx');
+  const xlsxMap = buildEvidenceMapFromDocuments([xlsxDoc]);
+  assert.equal(xlsxMap.evidence.sources[0].hasPageInfo, false);
+  assert.equal(xlsxMap.evidence.sources[0].hasSectionInfo, true);
+  assert.deepEqual(xlsxMap.evidence.fragments.map(f => f.section), ['Hoja: Planificacion', 'Hoja: Rubrica']);
+  assert.ok(xlsxMap.evidence.fragments.every(f => f.page === null));
 
   // PPTX real de 2 diapositivas -> conserva "Diapositiva 1" y "Diapositiva 2" sin inventar páginas
   const pptxZip = new JSZip();
@@ -95,27 +97,25 @@ test('H5P-37 CA-1: extractDocumentWithMetadata conserva páginas reales en PDF, 
   pptxZip.file('ppt/slides/slide1.xml', '<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Introduccion a protocolos TCP</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>');
   pptxZip.file('ppt/slides/slide2.xml', '<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Control de congestion en redes</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>');
   const pptxBuf = await pptxZip.generateAsync({ type: 'nodebuffer' });
-  const pptxRes = await extractDocumentWithMetadata(pptxBuf, 'redes.pptx');
-  assert.equal(pptxRes.metadata.hasPageInfo, false);
-  assert.equal(pptxRes.metadata.hasSectionInfo, true);
-  assert.deepEqual(pptxRes.sections.map(s => s.section), ['Diapositiva 1', 'Diapositiva 2']);
-  assert.ok(pptxRes.sections.every(s => s.page === null));
+  const pptxDoc = await extractDocumentFromBuffer(pptxBuf, 'redes.pptx');
+  const pptxMap = buildEvidenceMapFromDocuments([pptxDoc]);
+  assert.equal(pptxMap.evidence.sources[0].hasPageInfo, false);
+  assert.equal(pptxMap.evidence.sources[0].hasSectionInfo, true);
+  assert.deepEqual(pptxMap.evidence.fragments.map(f => f.section), ['Diapositiva 1', 'Diapositiva 2']);
+  assert.ok(pptxMap.evidence.fragments.every(f => f.page === null));
 });
 
 test('H5P-37 CA-1/CA-6: buildEvidenceMapFromDocuments y buildEvidenceMapFromChunks soportan múltiples documentos, contexto completo y RAG BM25', async () => {
-  const pdfDoc = await extractDocumentWithMetadata(
+  const pdfDoc = await extractDocumentFromBuffer(
     makeMultiPagePdf(['La mitosis produce dos celulas identicas.', 'La meiosis produce cuatro gametos haploides.']),
     'celula.pdf'
   );
-  const txtDoc = await extractDocumentWithMetadata(
+  const txtDoc = await extractDocumentFromBuffer(
     Buffer.from('El ADN almacena informacion genetica en una doble helice.'),
     'genetica.txt'
   );
 
-  const built = buildEvidenceMapFromDocuments([
-    { name: 'celula.pdf', ...pdfDoc },
-    { name: 'genetica.txt', ...txtDoc }
-  ]);
+  const built = buildEvidenceMapFromDocuments([pdfDoc, txtDoc]);
 
   assert.equal(built.evidence.mode, 'full-context');
   assert.equal(built.evidence.sources.length, 2);

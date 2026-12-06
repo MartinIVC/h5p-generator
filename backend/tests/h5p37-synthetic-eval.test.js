@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const XLSX = require('xlsx');
-const { extractDocumentWithMetadata } = require('../chunker');
+const { extractDocumentFromBuffer } = require('../chunker');
 const { buildEvidenceMapFromDocuments, buildEvidenceMapFromChunks, resolveItemEvidence } = require('../evidence');
 const { validateActivityItemsWithEvidence } = require('../activityValidation');
 const { createEditableActivity } = require('../editor/editableActivity');
@@ -32,18 +32,18 @@ function makeSyntheticPdf(pages) {
 
 test('H5P-37 CA-7: evaluación con corpus sintético multi-formato (PDF, MD, XLSX, TXT) verifica respaldo trazable y límites semánticos', async () => {
   // Corpus sintético universitario con matices causales (inspirado en hallazgo H5P-14).
-  const pdf = await extractDocumentWithMetadata(
+  const pdf = await extractDocumentFromBuffer(
     makeSyntheticPdf([
       'La correlacion observada entre horas de estudio y rendimiento puede asociarse a habitos previos, sin probar causalidad directa.',
       'En pruebas controladas, la practica espaciada mostro mejor retencion a cuatro semanas que el estudio concentrado en una sola noche.'
     ]),
     'metodologia.pdf'
   );
-  const md = await extractDocumentWithMetadata(
+  const md = await extractDocumentFromBuffer(
     Buffer.from('# Evaluacion formativa\n\nLa retroalimentacion oportuna orienta la correccion antes de la calificacion final.\n\n## Rubricas\n\nUna rubrica explicita criterios y niveles de logro observables.'),
     'didactica.md'
   );
-  const txt = await extractDocumentWithMetadata(
+  const txt = await extractDocumentFromBuffer(
     Buffer.from('El muestreo aleatorio simple busca reducir el sesgo de seleccion cuando el marco muestral es completo.'),
     'estadistica.txt'
   );
@@ -52,14 +52,9 @@ test('H5P-37 CA-7: evaluación con corpus sintético multi-formato (PDF, MD, XLS
     ['Estrategia', 'Horizonte'],
     ['Practica espaciada', '4 semanas']
   ]), 'Resultados');
-  const xlsx = await extractDocumentWithMetadata(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'datos.xlsx');
+  const xlsx = await extractDocumentFromBuffer(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'datos.xlsx');
 
-  const fullMap = buildEvidenceMapFromDocuments([
-    { name: 'metodologia.pdf', ...pdf },
-    { name: 'didactica.md', ...md },
-    { name: 'estadistica.txt', ...txt },
-    { name: 'datos.xlsx', ...xlsx }
-  ]);
+  const fullMap = buildEvidenceMapFromDocuments([pdf, md, txt, xlsx]);
 
   // Verifica procedencia real por tipo de fuente (sin inventar páginas en MD/TXT/XLSX)
   assert.equal(fullMap.evidence.sources.length, 4);

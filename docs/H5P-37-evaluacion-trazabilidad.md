@@ -1,6 +1,6 @@
 # H5P-37 · Trazabilidad verificable del contenido educativo generado
 
-Implementación y evaluación de [H5P-37](https://h5p-rag-generator.atlassian.net/browse/H5P-37) sobre la rama `feat/h5p-37-trazabilidad-evidencia` (base `c4db962` de `develop`, tras la integración de `H5P-30`).
+Implementación y evaluación de [H5P-37](https://h5p-rag-generator.atlassian.net/browse/H5P-37) sobre la rama `feat/h5p-37-trazabilidad-evidencia` (integrada con `develop` `cd12385`, incluyendo `H5P-30` y `H5P-20`).
 
 ## 1. Alcance y matriz de formatos soportados
 

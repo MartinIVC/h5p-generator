@@ -34,12 +34,15 @@ describe('Módulo Chunker - Extracción y Normalización de Texto', () => {
     });
 
     describe('extractTextFromFile - Formatos de texto plano', () => {
-        it('debe extraer y limpiar archivos .txt', async () => {
+        it('debe extraer y limpiar archivos .txt sin cargar parsers PDF ni addons nativos', async () => {
             const filePath = path.join(tmpDir, 'documento.txt');
             fs.writeFileSync(filePath, 'Párrafo uno.\n\nPárrafo dos con texto docente.');
 
             const result = await extractTextFromFile(filePath);
             assert.strictEqual(result, 'Párrafo uno.\n\nPárrafo dos con texto docente.');
+            const loadedPaths = Object.keys(require.cache);
+            assert.strictEqual(loadedPaths.some(p => p.includes('pdf-parse')), false);
+            assert.strictEqual(loadedPaths.some(p => p.includes('@napi-rs') || p.endsWith('.node')), false);
         });
 
         it('debe extraer y limpiar archivos .md', async () => {

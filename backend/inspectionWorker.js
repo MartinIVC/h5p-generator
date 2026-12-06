@@ -3,22 +3,33 @@
 const { parentPort, workerData } = require('node:worker_threads');
 // Las bibliotecas de extracción pueden emitir mensajes que contienen datos del archivo.
 console.log = console.warn = console.error = () => {};
-const { extractDocumentWithMetadata } = require('./chunker');
+const { extractDocumentFromBuffer, INGESTION_LIMITS } = require('./chunker');
 
 (async () => {
   try {
-    const extracted = await extractDocumentWithMetadata(workerData.bytes, workerData.name);
-    // Limita la memoria retenida por la sesión y las respuestas del worker.
-    if (Buffer.byteLength(extracted.text, 'utf8') > 5 * 1024 * 1024) {
+    const maxTextBytes = Number.isFinite(workerData?.maxTextBytes)
+      ? workerData.maxTextBytes
+      : INGESTION_LIMITS.MAX_DOCUMENT_TEXT_BYTES;
+    const doc = await extractDocumentFromBuffer(workerData.bytes, workerData.name, { maxTextBytes });
+    parentPort.postMessage({
+      text: doc.fullText,
+      metadata: {
+        fileName: doc.fileName,
+        extension: doc.extension,
+        encoding: doc.encoding,
+        characterCount: doc.characterCount,
+        byteLength: doc.byteLength,
+        sourceByteLength: doc.sourceByteLength,
+        numPages: doc.numPages,
+        sectionCount: doc.sectionCount,
+        sections: doc.sections
+      }
+    });
+  } catch (error) {
+    if (error?.code === 'TEXT_TOO_LARGE') {
       parentPort.postMessage({ error: 'TEXT_TOO_LARGE' });
     } else {
-      parentPort.postMessage({
-        text: extracted.text,
-        sections: extracted.sections,
-        metadata: extracted.metadata
-      });
+      parentPort.postMessage({ error: 'INSPECTION_FAILED' });
     }
-  } catch {
-    parentPort.postMessage({ error: 'INSPECTION_FAILED' });
   }
 })();

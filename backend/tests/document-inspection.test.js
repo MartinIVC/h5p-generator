@@ -73,6 +73,37 @@ test('inspección supera el tiempo sin filtrar datos', async () => {
   assert.equal((await service.inspect(request('a.txt', 'texto privado'), { sender: sender() })).code, 'TIMEOUT');
 });
 
+test('inspección espera cierre limpio del worker antes de forzar terminate', async () => {
+  let cleanTerminated = false;
+  class CleanWorker extends EventEmitter {
+    constructor() {
+      super();
+      queueMicrotask(() => {
+        this.emit('message', { text: 'Texto limpio de prueba' });
+        setTimeout(() => this.emit('exit', 0), 5);
+      });
+    }
+    terminate() { cleanTerminated = true; this.emit('exit', 1); return Promise.resolve(); }
+  }
+  const cleanService = createDocumentInspection({ WorkerClass: CleanWorker, exitGraceMs: 200 });
+  const cleanResult = await cleanService.inspect(request('ok.txt', 'Texto limpio de prueba'), { sender: sender() });
+  assert.equal(cleanResult.status, 'ok');
+  assert.equal(cleanTerminated, false);
+
+  let stuckTerminated = false;
+  class StuckAfterMessageWorker extends EventEmitter {
+    constructor() {
+      super();
+      queueMicrotask(() => this.emit('message', { text: 'Texto antes de colgarse' }));
+    }
+    terminate() { stuckTerminated = true; this.emit('exit', 1); return Promise.resolve(); }
+  }
+  const stuckService = createDocumentInspection({ WorkerClass: StuckAfterMessageWorker, exitGraceMs: 15 });
+  const stuckResult = await stuckService.inspect(request('stuck.txt', 'Texto antes de colgarse'), { sender: sender() });
+  assert.equal(stuckResult.status, 'ok');
+  assert.equal(stuckTerminated, true);
+});
+
 test('H5P-33 (BUG-09): navegación inPlace (skip-link #main-content) conserva los documentos inspeccionados', async () => {
   const service = createDocumentInspection();
   const owner = sender();
