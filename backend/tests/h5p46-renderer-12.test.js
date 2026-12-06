@@ -96,6 +96,17 @@ test('H5P-46 UI: editorForms renderiza los 12 formatos con botón Regenerar elem
     sessionId: 's', activity: createEditableActivity({ activityType: 'crossword', title: 'C', items: SAMPLE_ITEMS.crossword })
   }));
   assert.match(cwHtml, /id="editor-word-normalized-preview">En cuadrícula: HTTP</);
+  assert.doesNotMatch(cwHtml, /id="btn-editor-move-up"/);
+  assert.doesNotMatch(cwHtml, /id="btn-editor-move-down"/);
+
+  const ftwState = State.createEditorState({
+    sessionId: 's', activity: createEditableActivity({ activityType: 'findthewords', title: 'Sopa', items: SAMPLE_ITEMS.findthewords })
+  });
+  ftwState.isCompact = true;
+  const ftwHtml = Forms.renderEditorTemplate(ftwState);
+  assert.doesNotMatch(ftwHtml, /id="btn-editor-move-up"/);
+  assert.match(ftwHtml, /class="editor-compact-pill is-active"/);
+  assert.equal(Forms.COMPACT_BREAKPOINT_PX, 560);
 
   const scsHtml = Forms.renderEditorTemplate(State.createEditorState({
     sessionId: 's', activity: createEditableActivity({ activityType: 'singlechoiceset', title: 'SC', items: SAMPLE_ITEMS.singlechoiceset })

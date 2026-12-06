@@ -211,16 +211,16 @@
   grid-template-columns: minmax(0, 1fr) 310px;
 }
 
-/* QuestionSet: 3 columnas [Preguntas | Pregunta activa | Fuentes] en ancho amplio */
+/* Formatos multi-ítem: 3 columnas [Lista | Elemento activo | Fuentes] en ancho amplio */
 .editor-workspace-body.has-sidebar.has-sources {
-  grid-template-columns: 204px minmax(0, 1fr) 286px;
+  grid-template-columns: 218px minmax(0, 1fr) 286px;
   gap: 1rem;
 }
 
-/* En anchos intermedios (ej. ventana mínima 840×600), conserva Preguntas + Pregunta arriba y Fuentes abajo sin desbordar */
-@container editor-panel (max-width: 850px) {
+/* En anchos intermedios (ej. media pantalla 955 px o ventana mínima 840×600), conserva Lista + Formulario en 2 columnas y Fuentes abajo sin desbordar */
+@container editor-panel (max-width: 880px) {
   .editor-workspace-body.has-sidebar.has-sources {
-    grid-template-columns: 212px minmax(0, 1fr);
+    grid-template-columns: 202px minmax(0, 1fr);
   }
 
   .editor-workspace-body.has-sidebar.has-sources .editor-sources-sidebar {
@@ -229,7 +229,7 @@
   }
 }
 
-@container editor-panel (max-width: 759px) {
+@container editor-panel (max-width: 680px) {
   .editor-workspace-body.has-sources:not(.has-sidebar) {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -255,7 +255,7 @@
 .editor-compact-nav {
   display: none;
   flex-direction: column;
-  gap: 0.55rem;
+  gap: 0.6rem;
   padding: 0.75rem;
   border-radius: 10px;
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -266,15 +266,11 @@
   display: flex;
 }
 
-.editor-compact-nav-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 0.45rem;
+.editor-compact-pager {
+  display: inline-flex;
   align-items: center;
-}
-
-.editor-compact-select-wrap {
-  min-width: 0;
+  gap: 0.5rem;
+  flex-wrap: wrap;
 }
 
 .editor-compact-nav-actions {
@@ -286,16 +282,80 @@
 }
 
 .editor-compact-count {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--md-sys-color-on-surface-variant);
+  font-weight: 600;
+}
+
+.editor-compact-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  max-height: 112px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.editor-compact-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  padding: 0.34rem 0.62rem;
+  border-radius: 999px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  font-size: 12.5px;
   font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.editor-compact-pill:hover:not(:disabled) {
+  border-color: var(--md-sys-color-primary);
+}
+
+.editor-compact-pill.is-active {
+  border-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-weight: 700;
+}
+
+.editor-compact-pill.has-error {
+  border-color: var(--md-sys-color-error);
+}
+
+.editor-compact-pill-num {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.editor-compact-pill.is-active .editor-compact-pill-num {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary-container) 18%, transparent);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.editor-compact-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .editor-question-sidebar {
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
-  padding: 0.85rem;
+  padding: 0.78rem;
   border-radius: 10px;
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-low);
@@ -306,13 +366,21 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.4rem;
 }
 
 .editor-sidebar-count {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--md-sys-color-on-surface);
+  white-space: nowrap;
+}
+
+.editor-add-item-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0.28rem 0.56rem;
 }
 
 .editor-question-list {
@@ -671,6 +739,12 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+@media (max-width: 1120px) {
+  .editor-panel-card {
+    padding: 20px;
+  }
 }
 
 @media (max-width: 900px) {

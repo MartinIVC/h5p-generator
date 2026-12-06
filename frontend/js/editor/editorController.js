@@ -363,7 +363,7 @@
     async function handleMoveItem(delta) {
       if (!state.activity) return;
       const adapter = Adapters.getAdapter(state.activity.activityType);
-      if (!adapter.isMultiItem) return;
+      if (!adapter.isMultiItem || adapter.supportsReorder === false) return;
       if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
       const currentIdx = State.getActiveItemIndex(state);
       const nextIdx = currentIdx + delta;
@@ -1300,18 +1300,24 @@
         const action = btn.dataset.action;
 
         switch (action) {
-          case 'select-item':
-            selectItem(btn.dataset.itemId, { focusField: `.editor-question-nav-btn[data-item-id="${btn.dataset.itemId}"]` });
+          case 'select-item': {
+            const selectorBase = btn.classList.contains('editor-compact-pill') ? '.editor-compact-pill' : '.editor-question-nav-btn';
+            selectItem(btn.dataset.itemId, { focusField: `${selectorBase}[data-item-id="${btn.dataset.itemId}"]` });
             break;
+          }
           case 'prev-item': {
             const idx = State.getActiveItemIndex(state);
-            if (idx > 0) selectItem(state.activity.items[idx - 1].id, { focusField: idx - 1 > 0 ? '#btn-editor-prev-item' : '#editor-question-select' });
+            if (idx > 0) {
+              const nextId = state.activity.items[idx - 1].id;
+              selectItem(nextId, { focusField: idx - 1 > 0 ? '#btn-editor-prev-item' : `.editor-compact-pill[data-item-id="${nextId}"]` });
+            }
             break;
           }
           case 'next-item': {
             const idx = State.getActiveItemIndex(state);
             if (idx >= 0 && idx < state.activity.items.length - 1) {
-              selectItem(state.activity.items[idx + 1].id, { focusField: idx + 1 < state.activity.items.length - 1 ? '#btn-editor-next-item' : '#editor-question-select' });
+              const nextId = state.activity.items[idx + 1].id;
+              selectItem(nextId, { focusField: idx + 1 < state.activity.items.length - 1 ? '#btn-editor-next-item' : `.editor-compact-pill[data-item-id="${nextId}"]` });
             }
             break;
           }

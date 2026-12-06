@@ -950,24 +950,26 @@ async function run() {
   window.setSize(840, 600);
   await waitFor('window.innerWidth <= 860');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
-  // Verificar modo compacto (< 760 px de panel) y modo amplio (>= 760 px de panel)
+  // Verificar modo compacto (< 560 px de panel) y modo amplio (>= 560 px de panel, incluyendo media pantalla 955 px y 840×600)
   const layoutCheck = await evaluate(`(() => {
     const panel = document.getElementById('panel-export');
     const card = document.getElementById('editor-panel-card');
     const initialWidth = panel.getBoundingClientRect().width;
-    const initialMatches = card.classList.contains('is-compact') === (initialWidth < 760);
-    panel.style.maxWidth = '700px';
+    const initialMatches = card.classList.contains('is-compact') === (initialWidth < 560);
+    panel.style.maxWidth = '500px';
     window.editorManager.syncCompactMode();
     const compactActive = card.classList.contains('is-compact');
     const compactNavVisible = getComputedStyle(card.querySelector('.editor-compact-nav')).display !== 'none';
+    const compactPillsCount = card.querySelectorAll('.editor-compact-pill').length;
     const sidebarHiddenInCompact = getComputedStyle(card.querySelector('.editor-question-sidebar')).display === 'none';
     panel.style.maxWidth = '';
     window.editorManager.syncCompactMode();
-    return { initialMatches, compactActive, compactNavVisible, sidebarHiddenInCompact };
+    return { initialMatches, compactActive, compactNavVisible, compactPillsCount, sidebarHiddenInCompact };
   })()`);
   assert.equal(layoutCheck.initialMatches, true);
   assert.equal(layoutCheck.compactActive, true);
   assert.equal(layoutCheck.compactNavVisible, true);
+  assert.equal(layoutCheck.compactPillsCount, 2);
   assert.equal(layoutCheck.sidebarHiddenInCompact, true);
   const editorContrast = await measureContrast([
     ['savePill', '#editor-save-pill'],

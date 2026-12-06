@@ -6,7 +6,7 @@
 (function (root) {
   'use strict';
 
-  const COMPACT_BREAKPOINT_PX = 760;
+  const COMPACT_BREAKPOINT_PX = 560;
   const FEMININE_UNITS = new Set(['pregunta', 'afirmación', 'palabra', 'tarjeta']);
 
   function getAdaptersApi() {
@@ -925,12 +925,40 @@
       return `<option value="${escapeHtml(entry.id)}"${idx === activeIndex ? ' selected' : ''}>${idx + 1}. ${escapeHtml(truncateLabel(previewText, 42))}${suffix}</option>`;
     }).join('');
 
+    const compactPillsHtml = items.map((entry, idx) => {
+      const itemIssues = State.getItemIssues(issues, entry.id);
+      const itemEvWarns = State.getItemEvidenceWarnings ? State.getItemEvidenceWarnings(state.evidenceWarnings, entry.id) : [];
+      const isActive = idx === activeIndex;
+      const previewText = Adapters.getItemPreviewText(state.activity.activityType, entry);
+      const badge = itemIssues.length > 0
+        ? `<span class="editor-nav-badge is-error" aria-label="${itemIssues.length} ${itemIssues.length === 1 ? 'error' : 'errores'}">!</span>`
+        : itemEvWarns.length > 0
+          ? '<span class="editor-nav-badge is-evidence-warn" aria-label="Evidencia pendiente de revisión">?</span>'
+          : entry.reviewed
+            ? `<span class="editor-nav-badge is-reviewed" aria-label="${reviewedWord}">✓</span>`
+            : '';
+      return `
+        <button
+          type="button"
+          class="editor-compact-pill${isActive ? ' is-active' : ''}${itemIssues.length > 0 ? ' has-error' : ''}"
+          data-action="select-item"
+          data-item-id="${escapeHtml(entry.id)}"
+          ${isActive ? 'aria-current="true"' : ''}
+          ${locked ? 'disabled' : ''}
+        >
+          <span class="editor-compact-pill-num">${idx + 1}</span>
+          <span class="editor-compact-pill-label">${escapeHtml(truncateLabel(previewText, 24))}</span>
+          ${badge}
+        </button>
+      `;
+    }).join('');
+
     return {
       sidebarHtml: `
         <aside class="editor-question-sidebar" aria-label="Índice de ${escapeHtml(adapter.unitPlural)}">
           <div class="editor-sidebar-header">
-            <span class="editor-sidebar-count" id="editor-sidebar-count">${escapeHtml(adapter.unitTitle)} (${items.length} / ${adapter.maxCount})</span>
-            <button type="button" class="btn-secondary btn-sm" id="btn-editor-add-item" data-action="add-item" ${canAdd ? '' : 'disabled'}>
+            <span class="editor-sidebar-count" id="editor-sidebar-count">${escapeHtml(adapter.unitTitle)} (${items.length}/${adapter.maxCount})</span>
+            <button type="button" class="btn-secondary btn-sm editor-add-item-btn" id="btn-editor-add-item" data-action="add-item" ${canAdd ? '' : 'disabled'}>
               + Añadir
             </button>
           </div>
@@ -941,20 +969,23 @@
       `,
       compactHtml: `
         <div class="editor-compact-nav" aria-label="Navegación de ${escapeHtml(adapter.unitPlural)}">
-          <div class="editor-compact-nav-row">
-            <button type="button" class="btn-secondary btn-sm" id="btn-editor-prev-item" data-action="prev-item" ${canPrev ? '' : 'disabled'}>Anterior</button>
-            <label class="editor-compact-select-wrap">
-              <span class="sr-only">Seleccionar ${escapeHtml(adapter.unitSingular)} activ${isFem ? 'a' : 'o'}</span>
-              <select id="editor-question-select" class="editor-question-select" data-action="select-item-dropdown" ${locked ? 'disabled' : ''}>
-                ${selectOptionsHtml}
-              </select>
-            </label>
-            <button type="button" class="btn-secondary btn-sm" id="btn-editor-next-item" data-action="next-item" ${canNext ? '' : 'disabled'}>Siguiente</button>
-          </div>
           <div class="editor-compact-nav-actions">
-            <span class="editor-compact-count">${escapeHtml(capitalize(adapter.unitSingular))} ${activeIndex + 1} de ${items.length} (máx. ${adapter.maxCount})</span>
+            <div class="editor-compact-pager">
+              <button type="button" class="btn-secondary btn-sm" id="btn-editor-prev-item" data-action="prev-item" ${canPrev ? '' : 'disabled'}>Anterior</button>
+              <span class="editor-compact-count">${escapeHtml(capitalize(adapter.unitSingular))} ${activeIndex + 1} de ${items.length}</span>
+              <button type="button" class="btn-secondary btn-sm" id="btn-editor-next-item" data-action="next-item" ${canNext ? '' : 'disabled'}>Siguiente</button>
+            </div>
             <button type="button" class="btn-secondary btn-sm" id="btn-editor-add-item-compact" data-action="add-item" ${canAdd ? '' : 'disabled'}>+ Añadir ${escapeHtml(adapter.unitSingular)}</button>
           </div>
+          <div class="editor-compact-pills" role="list" aria-label="Lista de ${escapeHtml(adapter.unitPlural)}">
+            ${compactPillsHtml}
+          </div>
+          <label class="sr-only">
+            <span>Seleccionar ${escapeHtml(adapter.unitSingular)} activ${isFem ? 'a' : 'o'}</span>
+            <select id="editor-question-select" class="editor-question-select" data-action="select-item-dropdown" ${locked ? 'disabled' : ''}>
+              ${selectOptionsHtml}
+            </select>
+          </label>
         </div>
       `
     };
@@ -1016,6 +1047,7 @@
       ? `Este formato requiere al menos ${adapter.minCount} ${adapter.minCount === 1 ? adapter.unitSingular : adapter.unitPlural}.`
       : `Eliminar ${adapter.unitSingular}`;
 
+    const showReorder = isMultiItem && adapter.supportsReorder !== false;
     const itemToolbarHtml = `
       <div class="editor-item-toolbar">
         <h3 class="editor-item-heading" id="editor-active-item-heading">${escapeHtml(itemHeadingText)}</h3>
@@ -1027,9 +1059,11 @@
             data-action="open-regenerate-item"
             ${fieldsLocked ? 'disabled' : ''}
           >Regenerar elemento</button>
-          ${isMultiItem ? `
+          ${showReorder ? `
             <button type="button" class="btn-secondary btn-sm" id="btn-editor-move-up" data-action="move-up" ${fieldsLocked || activeIndex <= 0 ? 'disabled' : ''} aria-label="Mover ${escapeHtml(adapter.unitSingular)} hacia arriba">↑ Subir</button>
             <button type="button" class="btn-secondary btn-sm" id="btn-editor-move-down" data-action="move-down" ${fieldsLocked || activeIndex >= items.length - 1 ? 'disabled' : ''} aria-label="Mover ${escapeHtml(adapter.unitSingular)} hacia abajo">↓ Bajar</button>
+          ` : ''}
+          ${isMultiItem ? `
             <button type="button" class="btn-text-danger btn-sm" id="btn-editor-remove-item" data-action="remove-item" title="${escapeHtml(removeTitle)}" ${removeDisabled ? 'disabled' : ''}>Eliminar</button>
           ` : ''}
         </div>
@@ -1484,6 +1518,33 @@
             btn.appendChild(b);
           }
         }
+        const pill = container.querySelector(`.editor-compact-pill[data-item-id="${entry.id}"]`);
+        if (pill) {
+          pill.classList.toggle('has-error', itemIssues.length > 0);
+          const pillLabel = pill.querySelector('.editor-compact-pill-label');
+          if (pillLabel) pillLabel.textContent = truncateLabel(previewText, 24);
+          const existingPillBadge = pill.querySelector('.editor-nav-badge');
+          if (existingPillBadge) existingPillBadge.remove();
+          if (itemIssues.length > 0) {
+            const b = document.createElement('span');
+            b.className = 'editor-nav-badge is-error';
+            b.setAttribute('aria-label', `${itemIssues.length} ${itemIssues.length === 1 ? 'error' : 'errores'}`);
+            b.textContent = '!';
+            pill.appendChild(b);
+          } else if (itemEvWarns.length > 0) {
+            const b = document.createElement('span');
+            b.className = 'editor-nav-badge is-evidence-warn';
+            b.setAttribute('aria-label', 'Evidencia pendiente de revisión');
+            b.textContent = '?';
+            pill.appendChild(b);
+          } else if (entry.reviewed) {
+            const b = document.createElement('span');
+            b.className = 'editor-nav-badge is-reviewed';
+            b.setAttribute('aria-label', reviewedWord);
+            b.textContent = '✓';
+            pill.appendChild(b);
+          }
+        }
         if (selectEl && selectEl.options[idx]) {
           const suffix = itemIssues.length > 0
             ? ' · Pendiente'
@@ -1579,7 +1640,7 @@
     const nextBtn = container.querySelector('#btn-editor-next-item');
     if (prevBtn) prevBtn.disabled = fieldsLocked || activeIndex <= 0;
     if (nextBtn) nextBtn.disabled = fieldsLocked || activeIndex >= activity.items.length - 1;
-    container.querySelectorAll('.editor-question-nav-btn').forEach(btn => {
+    container.querySelectorAll('.editor-question-nav-btn, .editor-compact-pill').forEach(btn => {
       btn.disabled = fieldsLocked;
     });
     container.querySelectorAll('[data-action="add-distractor"], [data-action="remove-distractor"]').forEach(btn => {
