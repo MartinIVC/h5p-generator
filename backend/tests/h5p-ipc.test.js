@@ -121,7 +121,7 @@ test('el proceso principal valida el marco y captura errores de almacenamiento d
           }
         }
       };
-      if (name.endsWith('backend/storage.js')) return {
+      if (name.endsWith(path.join('backend', 'storage.js'))) return {
         academicStorage: {
           getApiKey() { throw new Error('clave privada'); },
           getAllCourses: () => [],

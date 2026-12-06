@@ -9,6 +9,26 @@ const MAX_DOCUMENTS = INGESTION_LIMITS.MAX_SESSION_DOCUMENTS;
 const MAX_DOCUMENT_TEXT_BYTES = INGESTION_LIMITS.MAX_DOCUMENT_TEXT_BYTES;
 const MAX_SESSION_TEXT_BYTES = INGESTION_LIMITS.MAX_SESSION_TEXT_BYTES;
 const TIMEOUT_MS = 60000;
+const EXIT_GRACE_MS = 500;
+
+let pdfCanvasPinned = false;
+
+function pinNativePdfCanvasOnWindows(fileName, WorkerClass) {
+  if (pdfCanvasPinned || process.platform !== 'win32' || WorkerClass !== Worker) return;
+  if (path.extname(fileName).toLowerCase() !== '.pdf') return;
+  pdfCanvasPinned = true;
+  // En Windows, cargar @napi-rs/canvas únicamente dentro de un worker_thread puede hacer
+  // que el SO descargue skia.node al finalizar el worker con hilos internos activos (0xC0000005).
+  // Mantener una referencia en el hilo principal evita la descarga prematura de la DLL.
+  try {
+    const canvasEntry = require.resolve('@napi-rs/canvas', {
+      paths: [path.join(__dirname, '../../backend')]
+    });
+    require(canvasEntry);
+  } catch {
+    // Si el addon opcional no está disponible, pdf-parse aplica su respaldo habitual.
+  }
+}
 
 function formatMiB(bytes) {
   const mib = bytes / (1024 * 1024);
@@ -18,10 +38,12 @@ function formatMiB(bytes) {
 function createDocumentInspection({
   WorkerClass = Worker,
   timeoutMs = TIMEOUT_MS,
+  exitGraceMs,
   maxDocuments = MAX_DOCUMENTS,
   maxTextBytes = MAX_DOCUMENT_TEXT_BYTES,
   maxSessionTextBytes = MAX_SESSION_TEXT_BYTES
 } = {}) {
+  const effectiveExitGraceMs = exitGraceMs !== undefined ? exitGraceMs : (WorkerClass === Worker ? EXIT_GRACE_MS : 0);
   const sessions = new WeakMap();
   let activeWorker = null;
 
@@ -56,18 +78,27 @@ function createDocumentInspection({
     if (activeWorker) {
       return { status: 'error', code: 'BUSY', message: 'Hay otra inspección en curso. Inténtalo nuevamente.' };
     }
+    pinNativePdfCanvasOnWindows(request.name, WorkerClass);
     const worker = new WorkerClass(path.join(__dirname, '../../backend/inspectionWorker.js'), {
       workerData: { name: request.name, bytes: request.bytes, maxTextBytes }
     });
     activeWorker = worker;
     session.worker = worker;
+    let exited = false;
+    let shouldForceTerminate = false;
+    const exitPromise = new Promise((resolve) => {
+      worker.once('exit', () => {
+        exited = true;
+        resolve(true);
+      });
+    });
     try {
       const result = await new Promise((resolve) => {
         let settled = false;
         const finish = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
-        const timer = setTimeout(() => finish({ error: 'TIMEOUT' }), timeoutMs);
+        const timer = setTimeout(() => { shouldForceTerminate = true; finish({ error: 'TIMEOUT' }); }, timeoutMs);
         worker.once('message', finish);
-        worker.once('error', () => finish({ error: 'INSPECTION_FAILED' }));
+        worker.once('error', () => { shouldForceTerminate = true; finish({ error: 'INSPECTION_FAILED' }); });
         worker.once('exit', () => finish({ error: 'INSPECTION_FAILED' }));
       });
       if (session.closed || sender.isDestroyed()) {
@@ -138,7 +169,23 @@ function createDocumentInspection({
         sectionCount: record.sectionCount
       };
     } finally {
-      await worker.terminate();
+      if (!exited) {
+        let exitedGracefully = false;
+        if (!shouldForceTerminate && !session.closed && !sender.isDestroyed() && effectiveExitGraceMs > 0) {
+          let graceTimer;
+          exitedGracefully = await Promise.race([
+            exitPromise,
+            new Promise((resolve) => {
+              graceTimer = setTimeout(() => resolve(false), effectiveExitGraceMs);
+              graceTimer.unref?.();
+            })
+          ]);
+          clearTimeout(graceTimer);
+        }
+        if (!exited && !exitedGracefully) {
+          await worker.terminate();
+        }
+      }
       if (activeWorker === worker) activeWorker = null;
       if (session.worker === worker) session.worker = null;
     }

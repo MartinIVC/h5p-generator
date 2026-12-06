@@ -6,11 +6,6 @@
 
 const fs = require('fs');
 const path = require('path');
-const { PDFParse } = require('pdf-parse');
-const mammoth = require('mammoth');
-const WordExtractor = require('word-extractor');
-const XLSX = require('xlsx');
-const { parseOffice } = require('officeparser');
 
 const SUPPORTED_EXTENSIONS = Object.freeze([
     '.pdf', '.txt', '.md', '.csv',
@@ -32,6 +27,10 @@ function createIngestionError(code, message) {
     const error = new Error(message);
     error.code = code;
     return error;
+}
+
+function formatFileLimitMb(maxBytes) {
+    return (maxBytes / (1024 * 1024)).toFixed(maxBytes < 1024 * 1024 ? 3 : 1);
 }
 
 /**
@@ -105,21 +104,6 @@ function assembleSections(entries) {
     };
 }
 
-function collectOfficeNodeText(node, depth = 0) {
-    if (!node || typeof node !== 'object' || depth > 32) return '';
-    const fragments = [];
-    if (typeof node.text === 'string' && node.text.trim()) {
-        fragments.push(node.text);
-    }
-    if (Array.isArray(node.children)) {
-        for (const child of node.children) {
-            const childText = collectOfficeNodeText(child, depth + 1);
-            if (childText) fragments.push(childText);
-        }
-    }
-    return fragments.join('\n');
-}
-
 /**
  * Extrae texto completo y metadatos estructurados desde un buffer.
  * Conserva páginas o secciones solo cuando el parser las entrega realmente (no inventa páginas).
@@ -140,7 +124,7 @@ async function extractDocumentFromBuffer(bytes, filename, options = {}) {
             : INGESTION_LIMITS.MAX_FILE_BYTES);
 
     if (dataBuffer.byteLength > maxFileBytes) {
-        const limitMb = (maxFileBytes / (1024 * 1024)).toFixed(maxFileBytes < 1024 * 1024 ? 3 : 1);
+        const limitMb = formatFileLimitMb(maxFileBytes);
         throw createIngestionError(
             'FILE_TOO_LARGE',
             `Archivo rechazado: El tamaño (${(dataBuffer.byteLength / (1024 * 1024)).toFixed(1)} MB) excede el máximo permitido de ${limitMb} MB.`
@@ -163,6 +147,7 @@ async function extractDocumentFromBuffer(bytes, filename, options = {}) {
         }
 
         case '.pdf': {
+            const { PDFParse } = require('pdf-parse');
             const parser = new PDFParse({ data: dataBuffer });
             try {
                 const pdfData = await parser.getText();
@@ -194,12 +179,14 @@ async function extractDocumentFromBuffer(bytes, filename, options = {}) {
         }
 
         case '.docx': {
+            const mammoth = require('mammoth');
             const result = await mammoth.extractRawText({ buffer: dataBuffer });
             cleaned = cleanText(result?.value || '');
             break;
         }
 
         case '.doc': {
+            const WordExtractor = require('word-extractor');
             const wordExtractor = new WordExtractor();
             const extracted = await wordExtractor.extract(dataBuffer);
             cleaned = cleanText(extracted?.getBody() || '');
@@ -208,6 +195,7 @@ async function extractDocumentFromBuffer(bytes, filename, options = {}) {
 
         case '.xlsx':
         case '.xls': {
+            const XLSX = require('xlsx');
             const workbook = XLSX.read(dataBuffer, { type: 'buffer' });
             const sheetEntries = [];
             for (const sheetName of workbook.SheetNames) {
@@ -233,6 +221,7 @@ async function extractDocumentFromBuffer(bytes, filename, options = {}) {
         case '.odt':
         case '.ods':
         case '.rtf': {
+            const { parseOffice, OfficeGenerator } = require('officeparser');
             const officeDoc = await parseOffice(dataBuffer, { fileType: ext.slice(1) });
             const converted = await officeDoc.to('text');
             const fallbackText = cleanText(converted && converted.value ? converted.value : '');
@@ -241,18 +230,20 @@ async function extractDocumentFromBuffer(bytes, filename, options = {}) {
             if (sectionKind && Array.isArray(officeDoc?.content)) {
                 const matchingNodes = officeDoc.content.filter(node => node && node.type === sectionKind);
                 if (matchingNodes.length > 0) {
-                    const assembled = assembleSections(
-                        matchingNodes.map((node, idx) => {
-                            const defaultLabel = sectionKind === 'slide' ? `Diapositiva ${idx + 1}` : `Hoja ${idx + 1}`;
-                            const rawLabel = node?.metadata?.sheetName || node?.metadata?.title || node?.name || defaultLabel;
-                            return {
-                                kind: sectionKind,
-                                index: idx + 1,
-                                label: String(rawLabel),
-                                text: cleanText(collectOfficeNodeText(node))
-                            };
-                        })
-                    );
+                    const sectionEntries = [];
+                    for (let idx = 0; idx < matchingNodes.length; idx++) {
+                        const node = matchingNodes[idx];
+                        const defaultLabel = sectionKind === 'slide' ? `Diapositiva ${idx + 1}` : `Hoja ${idx + 1}`;
+                        const rawLabel = node?.metadata?.sheetName || node?.metadata?.title || node?.name || defaultLabel;
+                        const rendered = await OfficeGenerator.generate({ ...officeDoc, content: [node] }, 'text');
+                        sectionEntries.push({
+                            kind: sectionKind,
+                            index: idx + 1,
+                            label: String(rawLabel),
+                            text: cleanText(rendered && rendered.value ? rendered.value : '')
+                        });
+                    }
+                    const assembled = assembleSections(sectionEntries);
                     if (assembled.fullText.length >= INGESTION_LIMITS.MIN_READABLE_CHARS) {
                         cleaned = assembled.fullText;
                         sections = assembled.sections;
@@ -326,9 +317,10 @@ async function extractDocumentFromFile(filePath, options = {}) {
         : config.maxFileSizeMb * 1024 * 1024;
 
     if (stats.size > maxSizeBytes) {
+        const limitMb = formatFileLimitMb(maxSizeBytes);
         throw createIngestionError(
             'FILE_TOO_LARGE',
-            `Archivo rechazado: El tamaño (${(stats.size / (1024 * 1024)).toFixed(1)} MB) excede el máximo permitido de ${config.maxFileSizeMb} MB.`
+            `Archivo rechazado: El tamaño (${(stats.size / (1024 * 1024)).toFixed(1)} MB) excede el máximo permitido de ${limitMb} MB.`
         );
     }
 

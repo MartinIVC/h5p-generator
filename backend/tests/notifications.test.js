@@ -80,7 +80,7 @@ function mainWithMocks({ focused = false, supported = true, writeFails = false, 
         statSync: () => ({ size: 30 }),
         readFileSync: () => backupContents
       };
-      if (name.endsWith('backend/storage.js')) return { academicStorage: storage };
+      if (name.endsWith(path.join('backend', 'storage.js'))) return { academicStorage: storage };
       if (generate && name.endsWith(path.join('ipc', 'h5pGeneration.js'))) {
         return {
           createH5PGeneration: opts => realH5PGeneration.createH5PGeneration({ ...opts, generate })
