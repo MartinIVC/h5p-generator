@@ -5,8 +5,18 @@
   "overallFeedback": [
     {
       "from": 0,
+      "to": 59,
+      "feedback": "Revisa las pistas e inténtalo de nuevo."
+    },
+    {
+      "from": 60,
+      "to": 99,
+      "feedback": "¡Buen avance! Revisa las palabras pendientes."
+    },
+    {
+      "from": 100,
       "to": 100,
-      "feedback": "Obtuviste @score de @total puntos."
+      "feedback": "¡Excelente! Completaste correctamente el crucigrama."
     }
   ],
   "theme": {

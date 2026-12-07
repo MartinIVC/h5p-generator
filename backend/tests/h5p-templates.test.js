@@ -206,14 +206,19 @@ test('H5P-15: paquetes sintéticos de los 12 formatos pasan validateH5PPackage',
     const tpl = await loadTemplate(spec.type);
     const zip = await createBasePackageZip(spec.type);
     const populated = populateSyntheticContent(spec.type, tpl.content);
-    zip.file('h5p.json', JSON.stringify(tpl.metadata));
-    zip.file('content/content.json', JSON.stringify(populated));
+    zip.file('h5p.json', JSON.stringify(tpl.metadata), { createFolders: false });
+    zip.file('content/content.json', JSON.stringify(populated), { createFolders: false });
     const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     const validation = await validateH5PPackage(buf);
     assert.equal(validation.valid, true, spec.type);
     assert.equal(validation.mainLibraryKey, spec.mainKey, spec.type);
     assert.equal(validation.preloadedCount, spec.runtime, spec.type);
     assert.equal(validation.libraryCount, spec.full, spec.type);
+
+    // H5P-17: verificar ausencia de entradas de directorio explícitas (Moodle H5PValidator not-in-whitelist)
+    const parsedZip = await JSZip.loadAsync(buf);
+    const dirEntries = Object.entries(parsedZip.files).filter(([p, entry]) => entry.dir || p.endsWith('/'));
+    assert.deepEqual(dirEntries, [], `${spec.type}: el ZIP no debe contener entradas de directorio explícitas`);
   }
 
   // Formato 12: H5P.QuestionSet ensamblado por h5pPackageWorker.js
@@ -287,23 +292,23 @@ test('H5P-15: validateH5PPackage detecta ZIP corrupto, traversal, faltantes, hu�
   unusedDepZip.remove('H5P.QuestionSet-1.17');
   unusedDepZip.remove('H5PEditor.VerticalTabs-1.3');
   unusedDepZip.remove('H5PEditor.QuestionSetTextualEditor-1.3');
-  unusedDepZip.file('h5p.json', JSON.stringify(metaWithUnused));
-  unusedDepZip.file('content/content.json', JSON.stringify({ ...mcTpl.content, question: '<p>Q</p>', answers: [{ text: '<div>A</div>', correct: true }] }));
+  unusedDepZip.file('h5p.json', JSON.stringify(metaWithUnused), { createFolders: false });
+  unusedDepZip.file('content/content.json', JSON.stringify({ ...mcTpl.content, question: '<p>Q</p>', answers: [{ text: '<div>A</div>', correct: true }] }), { createFolders: false });
   const unusedDepBuf = await unusedDepZip.generateAsync({ type: 'nodebuffer' });
   await assert.rejects(() => validateH5PPackage(unusedDepBuf), { code: 'UNUSED_DEPENDENCY_DECLARATION' });
 
   // Dependencia faltante en el ZIP
   const missingLibZip = await createBasePackageZip(TEMPLATE_TYPES.MULTICHOICE);
   missingLibZip.remove('H5P.JoubelUI-1.3');
-  missingLibZip.file('h5p.json', JSON.stringify(mcTpl.metadata));
-  missingLibZip.file('content/content.json', JSON.stringify({ ...mcTpl.content, question: '<p>Q</p>', answers: [{ text: '<div>A</div>', correct: true }] }));
+  missingLibZip.file('h5p.json', JSON.stringify(mcTpl.metadata), { createFolders: false });
+  missingLibZip.file('content/content.json', JSON.stringify({ ...mcTpl.content, question: '<p>Q</p>', answers: [{ text: '<div>A</div>', correct: true }] }), { createFolders: false });
   const missingLibBuf = await missingLibZip.generateAsync({ type: 'nodebuffer' });
   await assert.rejects(() => validateH5PPackage(missingLibBuf), { code: 'MISSING_LIBRARY' });
 
   // Biblioteca huérfana no referenciada
   const orphanZip = await createBasePackageZip(TEMPLATE_TYPES.QUESTIONSET);
-  orphanZip.file('h5p.json', JSON.stringify(mcTpl.metadata));
-  orphanZip.file('content/content.json', JSON.stringify({ ...mcTpl.content, question: '<p>Q</p>', answers: [{ text: '<div>A</div>', correct: true }] }));
+  orphanZip.file('h5p.json', JSON.stringify(mcTpl.metadata), { createFolders: false });
+  orphanZip.file('content/content.json', JSON.stringify({ ...mcTpl.content, question: '<p>Q</p>', answers: [{ text: '<div>A</div>', correct: true }] }), { createFolders: false });
   const orphanBuf = await orphanZip.generateAsync({ type: 'nodebuffer' });
   await assert.rejects(() => validateH5PPackage(orphanBuf), { code: 'ORPHAN_LIBRARY' });
 
@@ -311,16 +316,16 @@ test('H5P-15: validateH5PPackage detecta ZIP corrupto, traversal, faltantes, hu�
   const blanksTpl = await loadTemplate(TEMPLATE_TYPES.BLANKS);
   const blanksZip = await createBasePackageZip(TEMPLATE_TYPES.BLANKS);
   blanksTpl.content.questions = ['<p>Sin ningún espacio marcado.</p>'];
-  blanksZip.file('h5p.json', JSON.stringify(blanksTpl.metadata));
-  blanksZip.file('content/content.json', JSON.stringify(blanksTpl.content));
+  blanksZip.file('h5p.json', JSON.stringify(blanksTpl.metadata), { createFolders: false });
+  blanksZip.file('content/content.json', JSON.stringify(blanksTpl.content), { createFolders: false });
   const badBlanksBuf = await blanksZip.generateAsync({ type: 'nodebuffer' });
   await assert.rejects(() => validateH5PPackage(badBlanksBuf), { code: 'INVALID_CONTENT_JSON' });
 
   const cwTpl = await loadTemplate(TEMPLATE_TYPES.CROSSWORD);
   const cwZip = await createBasePackageZip(TEMPLATE_TYPES.CROSSWORD);
   cwTpl.content.words = [{ clue: 'Una sola palabra', answer: 'SOLO' }];
-  cwZip.file('h5p.json', JSON.stringify(cwTpl.metadata));
-  cwZip.file('content/content.json', JSON.stringify(cwTpl.content));
+  cwZip.file('h5p.json', JSON.stringify(cwTpl.metadata), { createFolders: false });
+  cwZip.file('content/content.json', JSON.stringify(cwTpl.content), { createFolders: false });
   const badCwBuf = await cwZip.generateAsync({ type: 'nodebuffer' });
   await assert.rejects(() => validateH5PPackage(badCwBuf), { code: 'INVALID_CONTENT_JSON' });
 
@@ -328,16 +333,59 @@ test('H5P-15: validateH5PPackage detecta ZIP corrupto, traversal, faltantes, hu�
   const spTpl = await loadTemplate(TEMPLATE_TYPES.SORTPARAGRAPHS);
   const spZip = await createBasePackageZip(TEMPLATE_TYPES.SORTPARAGRAPHS);
   spTpl.content.paragraphs = ['<p>Paso 1</p>', '<p>Paso 2</p>'];
-  spZip.file('h5p.json', JSON.stringify(spTpl.metadata));
-  spZip.file('content/content.json', JSON.stringify(spTpl.content));
+  spZip.file('h5p.json', JSON.stringify(spTpl.metadata), { createFolders: false });
+  spZip.file('content/content.json', JSON.stringify(spTpl.content), { createFolders: false });
   const badSpBuf = await spZip.generateAsync({ type: 'nodebuffer' });
   await assert.rejects(() => validateH5PPackage(badSpBuf), { code: 'INVALID_CONTENT_JSON' });
+
+  // H5P-17: entrada de directorio explícita ("content/") es rechazada (incompatibilidad Moodle not-in-whitelist)
+  const dirEntryZip = await createBasePackageZip(TEMPLATE_TYPES.MULTICHOICE);
+  dirEntryZip.file('h5p.json', JSON.stringify(mcTpl.metadata), { createFolders: false });
+  dirEntryZip.file('content/content.json', JSON.stringify({ ...mcTpl.content, question: '<p>Q</p>', answers: [{ text: '<div>A</div>', correct: true }] }), { createFolders: true });
+  const dirEntryBuf = await dirEntryZip.generateAsync({ type: 'nodebuffer' });
+  await assert.rejects(() => validateH5PPackage(dirEntryBuf), { code: 'INVALID_PACKAGE_PATH' });
 
   // Path traversal en ZIP
   const traversalZip = new JSZip();
   traversalZip.file('../escape.txt', 'x');
   const traversalBuf = await traversalZip.generateAsync({ type: 'nodebuffer' });
   await assert.rejects(() => validateH5PPackage(traversalBuf), { code: 'INVALID_PACKAGE_PATH' });
+});
+
+test('H5P-17: paquetes generados cumplen lista blanca de extensiones de Moodle y overallFeedback sin tokens crudos', async () => {
+  const moodleWhitelist = new Set(
+    'json png jpg jpeg gif bmp tif tiff eot ttf woff woff2 otf webm mp4 ogg mp3 m4a wav txt pdf rtf doc docx xls xlsx ppt pptx odt ods odp csv diff patch swf md textile vtt webvtt gltf glb js css svg xml'.split(' ')
+  );
+  for (const spec of EXPECTED_CATALOG) {
+    const tpl = await loadTemplate(spec.type);
+    const zip = await createBasePackageZip(spec.type);
+    const populated = spec.type === TEMPLATE_TYPES.QUESTIONSET ? tpl.content : populateSyntheticContent(spec.type, tpl.content);
+    zip.file('h5p.json', JSON.stringify(tpl.metadata), { createFolders: false });
+    zip.file('content/content.json', JSON.stringify(populated), { createFolders: false });
+    const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const parsed = await JSZip.loadAsync(buf);
+    for (const [entryPath, entry] of Object.entries(parsed.files)) {
+      assert.equal(entry.dir, false, `${spec.type}: entrada de directorio no permitida en Moodle (${entryPath})`);
+      assert.equal(entryPath.endsWith('/'), false, `${spec.type}: ruta terminada en / (${entryPath})`);
+      if (entryPath === 'h5p.json' || entryPath === 'content/content.json') continue;
+      const base = entryPath.split('/').pop();
+      if (base.startsWith('.') || base.startsWith('_')) continue;
+      const ext = base.includes('.') ? base.split('.').pop().toLowerCase() : '';
+      assert.equal(moodleWhitelist.has(ext), true, `${spec.type}: extensión no permitida por Moodle H5PValidator (${entryPath})`);
+    }
+  }
+
+  // Verificar placeholders reales de overallFeedback en SingleChoiceSet, SortParagraphs y Crossword
+  const scsTpl = await loadTemplate(TEMPLATE_TYPES.SINGLECHOICESET);
+  assert.equal(scsTpl.content.overallFeedback.some(f => f.feedback.includes('@score') || f.feedback.includes('@total')), false);
+  assert.equal(scsTpl.content.overallFeedback.some(f => f.feedback.includes(':numcorrect') && f.feedback.includes(':maxscore')), true);
+
+  for (const type of [TEMPLATE_TYPES.SORTPARAGRAPHS, TEMPLATE_TYPES.CROSSWORD]) {
+    const tpl = await loadTemplate(type);
+    for (const band of tpl.content.overallFeedback) {
+      assert.equal(/[@:](score|total|num|maxscore)/i.test(band.feedback), false, `${type}: placeholder sin interpolar en overallFeedback`);
+    }
+  }
 });
 
 test('H5P-15: verifica integridad SHA-256, compuerta maxCoreApi y rechaza plantillas desconocidas', async t => {

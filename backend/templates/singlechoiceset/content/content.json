@@ -4,7 +4,7 @@
     {
       "from": 0,
       "to": 100,
-      "feedback": "Obtuviste @score de @total puntos."
+      "feedback": "Obtuviste :numcorrect de :maxscore puntos."
     }
   ],
   "behaviour": {
