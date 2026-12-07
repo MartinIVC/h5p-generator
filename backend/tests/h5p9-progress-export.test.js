@@ -2,8 +2,16 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const { createEditableActivity } = require('../editor/editableActivity');
 const { applyActivityEdits, confirmActivityReview, getActivityIssues } = require('../editor/activityEdits');
+const { AcademicStorage } = require('../storage');
+const { createH5PEditor } = require('../../frontend/ipc/h5pEditor');
+const { createH5PGeneration } = require('../../frontend/ipc/h5pGeneration');
 
 const EditorState = require('../../frontend/js/editor/editorState');
 const EditorAutosave = require('../../frontend/js/editor/editorAutosave');
@@ -210,4 +218,174 @@ test('H5P-9: progreso accesible, cancelacion conservando contenido, ubicacion/re
   await new Promise(r => setTimeout(r, 15));
   assert.equal(confirmCalls.length, 1);
   assert.deepEqual(createdAnother, [{ courseId: 'curso-1', origin: 'wizard' }]);
+});
+
+test('H5P-9: saveH5PFile real devuelve folderName sin rutas absolutas y maneja carpeta raíz', async t => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5p9-folder-'));
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+  const nestedDir = path.join(baseDir, 'Evaluaciones');
+  fs.mkdirSync(nestedDir, { recursive: true });
+  const storage = new AcademicStorage(path.join(baseDir, 'academic_store.json'));
+  storage.getApiKey = () => 'clave-sintetica';
+  const editor = createH5PEditor({ storage });
+  const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const DOC_ID = '01234567-89ab-4cde-8fab-0123456789ab';
+  const doc = { name: 'guia.pdf', text: 'Material docente para verificar folderName en guardado.' };
+
+  let targetFilePath = path.join(nestedDir, 'quiz-h5p9.h5p');
+  const generation = createH5PGeneration({
+    inspection: { getDocument: (s, id) => (s === owner && id === DOC_ID ? doc : undefined) },
+    storage,
+    dialog: { showSaveDialog: async () => ({ canceled: false, filePath: targetFilePath }) },
+    BrowserWindow: { fromWebContents: () => ({}) },
+    app: { getPath: () => baseDir },
+    fileSystem: fsp,
+    generate: async () => [{
+      afirmacion: 'El guardado atómico evita archivos incompletos.',
+      esVerdadera: true,
+      retroalimentacionCorrecta: 'Correcto.',
+      retroalimentacionIncorrecta: 'Revisa el material.'
+    }],
+    editor
+  });
+
+  async function preparePackage(title) {
+    const course = storage.getAllCourses()[0] || storage.saveCourse({ name: 'Informática' });
+    const draft = storage.saveDraft({ courseId: course.id, courseName: course.name, activityType: 'truefalse', questionCount: 1 });
+    const opened = await editor.openEditor({ draftId: draft.id }, { sender: owner });
+    const gen = await generation.generateH5P({
+      documentIds: [DOC_ID], activityType: 'truefalse', questionCount: 1,
+      instructions: '', title, sessionId: opened.sessionId
+    }, { sender: owner });
+    assert.equal(gen.status, 'ok');
+    const prep = await generation.prepareReviewed({ sessionId: opened.sessionId, expectedRevision: gen.activity.revision }, { sender: owner });
+    assert.equal(prep.status, 'ok');
+    return { course, prep };
+  }
+
+  // 1) Guardado normal en carpeta anidada: expone solo "Evaluaciones", nunca baseDir completo
+  const first = await preparePackage('Prueba carpeta');
+  const saved = await generation.saveH5PFile({
+    packageId: first.prep.packageId, suggestedName: 'quiz-h5p9', courseId: first.course.id
+  }, { sender: owner });
+  assert.equal(saved.status, 'ok');
+  assert.equal(saved.fileName, 'quiz-h5p9.h5p');
+  assert.equal(saved.folderName, 'Evaluaciones');
+  assert.equal(saved.folderName.includes(path.sep), false);
+  assert.equal(saved.folderName.includes(baseDir), false);
+
+  // 2) Fallo de registro en storage: sigue retornando folderName seguro junto a projectSaved: false
+  const second = await preparePackage('Prueba aviso registro');
+  targetFilePath = path.join(nestedDir, 'aviso-h5p9.h5p');
+  const origSaveProject = storage.saveExportedProject;
+  storage.saveExportedProject = () => { throw new Error('disk full'); };
+  try {
+    const warned = await generation.saveH5PFile({
+      packageId: second.prep.packageId, suggestedName: 'aviso-h5p9', courseId: second.course.id
+    }, { sender: owner });
+    assert.equal(warned.status, 'ok');
+    assert.equal(warned.projectSaved, false);
+    assert.equal(warned.fileName, 'aviso-h5p9.h5p');
+    assert.equal(warned.folderName, 'Evaluaciones');
+  } finally {
+    storage.saveExportedProject = origSaveProject;
+  }
+
+  // 3) Archivo guardado en raíz del sistema: folderName se degrada a '' sin error
+  const rootPath = path.join(path.parse(baseDir).root, 'raiz-h5p9.h5p');
+  const fakeFs = {
+    mkdtemp: async () => path.join(baseDir, '.tmp-root-test'),
+    writeFile: async () => {},
+    rename: async () => {},
+    rm: async () => {}
+  };
+  const rootGen = createH5PGeneration({
+    inspection: { getDocument: (s, id) => (s === owner && id === DOC_ID ? doc : undefined) },
+    storage,
+    dialog: { showSaveDialog: async () => ({ canceled: false, filePath: rootPath }) },
+    BrowserWindow: { fromWebContents: () => ({}) },
+    app: { getPath: () => baseDir },
+    fileSystem: fakeFs,
+    generate: async () => [{
+      afirmacion: 'Raíz válida.', esVerdadera: true,
+      retroalimentacionCorrecta: 'Sí.', retroalimentacionIncorrecta: 'No.'
+    }],
+    editor
+  });
+  const course = storage.getAllCourses()[0];
+  const rootDraft = storage.saveDraft({ courseId: course.id, courseName: course.name, activityType: 'truefalse', questionCount: 1 });
+  const rootOpened = await editor.openEditor({ draftId: rootDraft.id }, { sender: owner });
+  const rootG = await rootGen.generateH5P({
+    documentIds: [DOC_ID], activityType: 'truefalse', questionCount: 1,
+    instructions: '', title: 'Prueba raíz', sessionId: rootOpened.sessionId
+  }, { sender: owner });
+  const rootPrep = await rootGen.prepareReviewed({ sessionId: rootOpened.sessionId, expectedRevision: rootG.activity.revision }, { sender: owner });
+  const rootSaved = await rootGen.saveH5PFile({
+    packageId: rootPrep.packageId, suggestedName: 'raiz-h5p9', courseId: course.id
+  }, { sender: owner });
+  assert.equal(rootSaved.status, 'ok');
+  assert.equal(rootSaved.fileName, 'raiz-h5p9.h5p');
+  assert.equal(rootSaved.folderName, '');
+});
+
+test('H5P-9: handleCreateAnother aborta si cambia la sesión mientras espera confirmación', async () => {
+  const container = createFakeDomContainer();
+  const createdAnother = [];
+  let resolveConfirm = null;
+  let closeCalls = 0;
+
+  const mockApi = {
+    async updateEditor({ expectedRevision, operations }) {
+      const next = applyActivityEdits(makeActivity(), operations);
+      return { status: 'ok', activity: next, issues: getActivityIssues(next) };
+    },
+    async closeEditor() {
+      closeCalls++;
+      return { status: 'ok', closed: true };
+    }
+  };
+
+  const controller = EditorController.createEditorController({
+    container,
+    api: mockApi,
+    dialog: {
+      isOpen: () => Boolean(resolveConfirm),
+      confirm: () => new Promise(resolve => { resolveConfirm = resolve; })
+    },
+    onCreateAnother: payload => createdAnother.push(payload)
+  });
+
+  controller.mountSession({
+    sessionId: '11111111-1111-4111-8111-111111111111',
+    draftId: 'draft-a',
+    courseId: 'curso-a',
+    activity: makeActivity(),
+    issues: []
+  });
+
+  const clickCreateAnother = () => container.dispatch('click', {
+    target: { closest: () => ({ dataset: { action: 'create-another' }, disabled: false }) }
+  });
+
+  clickCreateAnother();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(typeof resolveConfirm, 'function');
+
+  // Mientras la confirmación sigue abierta, se monta otra sesión (cambia contextToken)
+  controller.mountSession({
+    sessionId: '22222222-2222-4222-8222-222222222222',
+    draftId: 'draft-b',
+    courseId: 'curso-b',
+    activity: makeActivity(),
+    issues: []
+  });
+
+  const finishConfirm = resolveConfirm;
+  resolveConfirm = null;
+  finishConfirm(true);
+  await new Promise(r => setTimeout(r, 15));
+
+  assert.equal(closeCalls, 0);
+  assert.equal(createdAnother.length, 0);
+  assert.equal(controller.getSessionId(), '22222222-2222-4222-8222-222222222222');
 });

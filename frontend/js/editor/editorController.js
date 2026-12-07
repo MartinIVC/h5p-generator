@@ -105,6 +105,7 @@
     let openSourceCallback = onOpenSource;
     let activeDocIdsCallback = getActiveDocumentIds;
     let preparingCancelRequested = false;
+    let createAnotherInFlight = false;
 
     function getApi() {
       return api || (root && root.academicAPI) || null;
@@ -1100,47 +1101,61 @@
     }
 
     async function handleCreateAnother() {
+      if (createAnotherInFlight) return;
       if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
+      const dlg = getDialog();
+      if (dlg && typeof dlg.isOpen === 'function' && dlg.isOpen()) return;
+      const opToken = contextToken;
       const targetCourseId = state.courseId || 'unassigned';
       const targetOrigin = state.origin;
 
-      if (state.sessionId) {
-        if (autosave && (autosave.hasPending() || autosave.isSaving())) {
-          await autosave.flush();
-        }
-        const dlg = getDialog();
-        if (state.saveState === 'error') {
-          const confirmed = dlg?.confirm
-            ? await dlg.confirm({
-                title: '¿Crear otra actividad sin guardar cambios pendientes?',
-                message: 'Hay cambios recientes que no se pudieron guardar en el borrador. Si creas otra actividad ahora, esos cambios se perderán.',
-                confirmLabel: 'Descartar y crear otra'
-              })
-            : false;
-          if (!confirmed) {
-            focusControl('#btn-editor-retry-save');
-            return;
+      createAnotherInFlight = true;
+      try {
+        if (state.sessionId) {
+          if (autosave && (autosave.hasPending() || autosave.isSaving())) {
+            await autosave.flush();
+            if (contextToken !== opToken) return;
           }
-        } else if (dlg?.confirm) {
-          const confirmed = await dlg.confirm({
-            title: '¿Crear otra actividad?',
-            message: state.exportState === 'exported_warning'
-              ? 'El archivo .h5p se guardó, pero aún no figura en tus proyectos. Tu borrador editable seguirá disponible en Borradores para reintentarlo más tarde.'
-              : 'Tu actividad actual quedará guardada en Borradores para retomarla cuando quieras.',
-            confirmLabel: 'Crear otra actividad'
-          });
-          if (!confirmed) {
-            focusControl('#btn-editor-create-another');
-            return;
+          if (state.saveState === 'error') {
+            const confirmed = dlg?.confirm
+              ? await dlg.confirm({
+                  title: '¿Crear otra actividad sin guardar cambios pendientes?',
+                  message: 'Hay cambios recientes que no se pudieron guardar en el borrador. Si creas otra actividad ahora, esos cambios se perderán.',
+                  confirmLabel: 'Descartar y crear otra'
+                })
+              : false;
+            if (contextToken !== opToken) return;
+            if (!confirmed) {
+              focusControl('#btn-editor-retry-save');
+              return;
+            }
+          } else if (dlg?.confirm) {
+            const confirmed = await dlg.confirm({
+              title: '¿Crear otra actividad?',
+              message: state.exportState === 'exported_warning'
+                ? 'El archivo .h5p se guardó, pero aún no figura en tus proyectos. Tu borrador editable seguirá disponible en Borradores para reintentarlo más tarde.'
+                : 'Tu actividad actual quedará guardada en Borradores para retomarla cuando quieras.',
+              confirmLabel: 'Crear otra actividad'
+            });
+            if (contextToken !== opToken) return;
+            if (!confirmed) {
+              focusControl('#btn-editor-create-another');
+              return;
+            }
           }
+          await closeSession({ flushFirst: false });
+        } else {
+          // Libera resizeObserver y estado exportado previo sin realizar IPC redundante.
+          await closeSession({ flushFirst: false });
         }
-        await closeSession({ flushFirst: state.saveState !== 'error' });
-      }
 
-      if (typeof createAnotherCallback === 'function') {
-        await createAnotherCallback({ courseId: targetCourseId, origin: targetOrigin });
-      } else if (root?.coursesManager?.startProjectCreation) {
-        root.coursesManager.startProjectCreation(targetCourseId, null);
+        if (typeof createAnotherCallback === 'function') {
+          await createAnotherCallback({ courseId: targetCourseId, origin: targetOrigin });
+        } else if (root?.coursesManager?.startProjectCreation) {
+          root.coursesManager.startProjectCreation(targetCourseId, null);
+        }
+      } finally {
+        createAnotherInFlight = false;
       }
     }
 
