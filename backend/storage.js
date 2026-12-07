@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 
 const { ACTIVITY_SPECS } = require('./prompts');
 const { EditorialStore, writePrivateFile } = require('./editor/editorialStore');
+const { normalizeMoodleBaseUrl, validateMoodleToken } = require('./moodleClient');
 
 const BACKUP_FORMAT = 'h5p-generator-backup';
 const BACKUP_VERSION = 1;
@@ -1120,6 +1121,106 @@ class AcademicStorage {
     data.settings.systemNotificationsEnabled = enabled;
     this._writeData(data);
     return enabled;
+  }
+
+  /**
+   * Obtiene el estado público (sin exponer el token) de la conexión con Moodle.
+   * @returns {{ configured: boolean, baseUrl: string, maskedToken: string, siteName: string }}
+   */
+  getMoodleConfigStatus() {
+    const data = this._readData();
+    const cfg = data.settings?.moodleConfig;
+    if (!cfg || typeof cfg !== 'object' || !cfg.baseUrl || !cfg.token) {
+      return { configured: false, baseUrl: '', maskedToken: '', siteName: '' };
+    }
+    const decryptedToken = this._decryptString(cfg.token);
+    if (!decryptedToken) {
+      return { configured: false, baseUrl: '', maskedToken: '', siteName: '' };
+    }
+    return {
+      configured: true,
+      baseUrl: String(cfg.baseUrl),
+      maskedToken: this._maskApiKey(decryptedToken),
+      siteName: typeof cfg.siteName === 'string' ? cfg.siteName : ''
+    };
+  }
+
+  /**
+   * Obtiene las credenciales descifradas de Moodle exclusivamente para uso del proceso principal.
+   * @returns {{ baseUrl: string, token: string, siteName: string } | null}
+   */
+  getMoodleCredentials() {
+    const data = this._readData();
+    const cfg = data.settings?.moodleConfig;
+    if (!cfg || typeof cfg !== 'object' || !cfg.baseUrl || !cfg.token) {
+      return null;
+    }
+    const decryptedToken = this._decryptString(cfg.token);
+    if (!decryptedToken) return null;
+    return {
+      baseUrl: normalizeMoodleBaseUrl(cfg.baseUrl),
+      token: decryptedToken,
+      siteName: typeof cfg.siteName === 'string' ? cfg.siteName : ''
+    };
+  }
+
+  /**
+   * Guarda de forma cifrada (safeStorage) la URL y token personal de Moodle.
+   * Permite omitir `token` únicamente si ya existe uno guardado para conservarlo.
+   */
+  saveMoodleConfig({ baseUrl, token, siteName = '' } = {}) {
+    const normalizedUrl = normalizeMoodleBaseUrl(baseUrl);
+    const data = this._readData();
+    if (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings)) {
+      data.settings = {};
+    }
+
+    let plainToken;
+    let encryptedToken;
+    const rawToken = typeof token === 'string' ? token.trim() : '';
+    if (rawToken) {
+      plainToken = validateMoodleToken(rawToken);
+      encryptedToken = this._encryptString(plainToken);
+    } else if (data.settings.moodleConfig?.token) {
+      plainToken = this._decryptString(data.settings.moodleConfig.token);
+      if (!plainToken) {
+        throw new Error('Debes ingresar un token de Moodle válido.');
+      }
+      encryptedToken = data.settings.moodleConfig.token;
+    } else {
+      throw new Error('Debes ingresar un token de Moodle válido.');
+    }
+
+    const cleanSiteName = typeof siteName === 'string'
+      ? siteName.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 140)
+      : '';
+
+    data.settings.moodleConfig = {
+      baseUrl: normalizedUrl,
+      token: encryptedToken,
+      siteName: cleanSiteName,
+      updatedAt: new Date().toISOString()
+    };
+    this._writeData(data);
+
+    return {
+      configured: true,
+      baseUrl: normalizedUrl,
+      maskedToken: this._maskApiKey(plainToken),
+      siteName: cleanSiteName
+    };
+  }
+
+  /**
+   * Elimina la configuración y token cifrado de Moodle.
+   */
+  removeMoodleConfig() {
+    const data = this._readData();
+    if (data.settings && data.settings.moodleConfig) {
+      delete data.settings.moodleConfig;
+      this._writeData(data);
+    }
+    return { configured: false, baseUrl: '', maskedToken: '', siteName: '' };
   }
 }
 

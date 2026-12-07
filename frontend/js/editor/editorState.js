@@ -396,6 +396,7 @@
       exportTone: 'info',
       preparedPackage: null,
       lastExportedProject: null,
+      lastMoodleExport: null,
       regenState: 'idle',
       regenError: '',
       pendingProposal: null

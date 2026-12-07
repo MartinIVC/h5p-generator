@@ -46,6 +46,12 @@ contextBridge.exposeInMainWorld('academicAPI', {
   verifyApiKey: (apiKey) => ipcRenderer.invoke('llm:verify-key', apiKey),
   removeApiKey: () => ipcRenderer.invoke('academic:removeApiKey'),
 
+  // Conexión segura con Moodle (Archivos privados)
+  getMoodleConfigStatus: () => ipcRenderer.invoke('moodle:get-config-status'),
+  saveMoodleConfig: (config) => ipcRenderer.invoke('moodle:save-config', config),
+  verifyMoodleConnection: (candidate) => ipcRenderer.invoke('moodle:verify-connection', candidate),
+  removeMoodleConfig: () => ipcRenderer.invoke('moodle:remove-config'),
+
   // Notificaciones del sistema
   getNotificationSettings: () => ipcRenderer.invoke('academic:getNotificationSettings'),
   setNotificationSettings: (settings) => ipcRenderer.invoke('academic:setNotificationSettings', settings),
@@ -56,6 +62,7 @@ contextBridge.exposeInMainWorld('academicAPI', {
   generateH5P: (request) => ipcRenderer.invoke('h5p:generate', request),
   cancelGeneration: () => ipcRenderer.invoke('h5p:cancel-generation', {}),
   saveH5PFile: (request) => ipcRenderer.invoke('h5p:save-file', request),
+  exportH5PToMoodle: (request) => ipcRenderer.invoke('h5p:export-moodle', request),
   openEditor: (request) => ipcRenderer.invoke('h5p:open-editor', request),
   updateEditor: (request) => ipcRenderer.invoke('h5p:update-editor', request),
   closeEditor: (request) => ipcRenderer.invoke('h5p:close-editor', request),

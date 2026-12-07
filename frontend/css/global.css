@@ -2346,8 +2346,49 @@ select.form-control option {
 .api-key-card-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.75rem;
   margin-top: 0.25rem;
+}
+
+.api-key-card-actions .btn-text-danger {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0.45rem 0.75rem;
+}
+
+.moodle-url-display {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--md-sys-color-on-surface-variant);
+  word-break: break-all;
+}
+
+.moodle-guide-box {
+  margin-top: 0.45rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: 8px;
+  background-color: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  font-size: 0.81rem;
+  line-height: 1.45;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.moodle-guide-box summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+  user-select: none;
+}
+
+.moodle-guide-box ol {
+  margin: 0.45rem 0 0.1rem;
+  padding-left: 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
 }
 
 /* ==========================================================================

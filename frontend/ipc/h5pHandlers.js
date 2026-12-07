@@ -68,6 +68,11 @@ function validSave(value) {
     baseName !== '.' && baseName !== '..';
 }
 
+function validExportMoodle(value) {
+  if (!objectWithKeys(value, ['packageId', 'suggestedName'])) return false;
+  return validSave(value);
+}
+
 function validRecordId(value) {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value);
 }
@@ -200,6 +205,7 @@ function registerH5PIpcHandlers(ipcMain, isTrustedSender, inspection = createDoc
   ipcMain.handle('h5p:generate', handler(isTrustedSender, validGeneration, generation.generateH5P || unavailable));
   ipcMain.handle('h5p:cancel-generation', handler(isTrustedSender, value => objectWithKeys(value, []), generation.cancelGeneration || unavailable));
   ipcMain.handle('h5p:save-file', handler(isTrustedSender, validSave, generation.saveH5PFile || unavailable));
+  ipcMain.handle('h5p:export-moodle', handler(isTrustedSender, validExportMoodle, generation.exportToMoodle || unavailable));
   ipcMain.handle('h5p:open-editor', handler(isTrustedSender, validOpenEditor, editor.openEditor || unavailable));
   ipcMain.handle('h5p:update-editor', handler(isTrustedSender, validUpdateEditor, editor.updateEditor || unavailable));
   ipcMain.handle('h5p:close-editor', handler(isTrustedSender, validCloseEditor, editor.closeEditor || unavailable));

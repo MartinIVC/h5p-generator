@@ -727,6 +727,7 @@
 
 .editor-footer-right {
   margin-left: auto;
+  justify-content: flex-end;
 }
 
 .btn-sm {

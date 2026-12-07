@@ -1,0 +1,346 @@
+'use strict';
+
+const { hasZipSignature } = require('./h5pPacker');
+
+const VERIFY_TIMEOUT_MS = 15000;
+const UPLOAD_TIMEOUT_MS = 45000;
+const MAX_URL_LENGTH = 2048;
+const TOKEN_PATTERN = /^[a-zA-Z0-9]{16,128}$/;
+
+const MOODLE_ERROR_MESSAGES = Object.freeze({
+  INVALID_URL: 'La dirección de Moodle no es válida. Usa una URL completa como https://lms.ucm.cl.',
+  INSECURE_URL: 'Por seguridad, Moodle debe usar HTTPS (solo se admite HTTP en localhost o 127.0.0.1 para pruebas locales).',
+  INVALID_TOKEN: 'El token de Moodle no tiene un formato válido. Copia el token alfanumérico desde Preferencias > Claves de seguridad.',
+  MOODLE_NOT_CONFIGURED: 'Primero configura la conexión con tu Moodle en Configuración.',
+  SECURE_STORAGE_UNAVAILABLE: 'El almacenamiento seguro de credenciales no está disponible en este equipo.',
+  MOODLE_TOKEN_INVALID: 'El token de Moodle fue rechazado o expiró. Verifica tu clave en Preferencias > Claves de seguridad.',
+  MOODLE_NO_PERMISSION: 'Tu cuenta o token de Moodle no tiene permiso para subir archivos a Archivos privados.',
+  MOODLE_UPLOAD_DISABLED: 'Este servicio web de Moodle no tiene habilitada la subida de archivos.',
+  MOODLE_QUOTA_EXCEEDED: 'No hay espacio suficiente en tus Archivos privados de Moodle para guardar esta actividad.',
+  MOODLE_FILE_TOO_LARGE: 'El archivo .h5p supera el tamaño máximo de subida permitido por este Moodle.',
+  MOODLE_REDIRECT_BLOCKED: 'La dirección de Moodle devolvió una redirección inesperada. Verifica la URL exacta del sitio.',
+  MOODLE_UNAVAILABLE: 'Los servicios web de Moodle no están disponibles en la dirección indicada.',
+  MOODLE_NETWORK_ERROR: 'No se pudo conectar con Moodle. Revisa la dirección y tu conexión de red.',
+  MOODLE_TIMEOUT: 'Moodle tardó demasiado en responder. Inténtalo nuevamente.',
+  MOODLE_CANCELLED: 'Envío a Moodle cancelado.',
+  MOODLE_UPLOAD_FAILED: 'No se pudo completar el envío del archivo .h5p a Moodle.'
+});
+
+function moodleError(code) {
+  const safeCode = Object.hasOwn(MOODLE_ERROR_MESSAGES, code) ? code : 'MOODLE_UPLOAD_FAILED';
+  const err = new Error(MOODLE_ERROR_MESSAGES[safeCode]);
+  err.code = safeCode;
+  return err;
+}
+
+function isLoopbackHost(hostname) {
+  const lower = String(hostname || '').toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1';
+}
+
+function normalizeMoodleBaseUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') throw moodleError('INVALID_URL');
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH || /[\x00-\x1f\x7f\s]/.test(trimmed)) {
+    throw moodleError('INVALID_URL');
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw moodleError('INVALID_URL');
+  }
+
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw moodleError('INVALID_URL');
+  }
+
+  if (parsed.protocol === 'http:') {
+    if (!isLoopbackHost(parsed.hostname)) {
+      throw moodleError('INSECURE_URL');
+    }
+  } else if (parsed.protocol !== 'https:') {
+    throw moodleError('INVALID_URL');
+  }
+
+  if (!parsed.hostname) {
+    throw moodleError('INVALID_URL');
+  }
+
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${normalizedPath}`;
+}
+
+function validateMoodleToken(rawToken) {
+  if (typeof rawToken !== 'string') throw moodleError('INVALID_TOKEN');
+  const trimmed = rawToken.trim();
+  if (!TOKEN_PATTERN.test(trimmed)) {
+    throw moodleError('INVALID_TOKEN');
+  }
+  return trimmed;
+}
+
+function sanitizeH5PFileName(suggestedName) {
+  const raw = typeof suggestedName === 'string' ? suggestedName.trim() : '';
+  const withoutExt = raw.replace(/\.h5p$/i, '').trim();
+  const cleaned = withoutExt
+    .replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return 'actividad-h5p.h5p';
+  }
+  return `${cleaned}.h5p`;
+}
+
+function classifyMoodleException(payload) {
+  const errorCode = String(payload?.errorcode || '').toLowerCase();
+  const exception = String(payload?.exception || '').toLowerCase();
+  const errortype = String(payload?.errortype || '').toLowerCase();
+
+  if (errorCode === 'invalidtoken' || errorCode === 'requireloginerror' || errorCode === 'invalidlogin') {
+    return 'MOODLE_TOKEN_INVALID';
+  }
+  if (errortype === 'fileoversized' || errorCode === 'maxbytes' ||
+      errorCode === 'upload_error_ini_size' || errorCode === 'upload_error_form_size') {
+    return 'MOODLE_FILE_TOO_LARGE';
+  }
+  if (errorCode === 'maxareabytes' || errorCode === 'userquota') {
+    return 'MOODLE_QUOTA_EXCEEDED';
+  }
+  if (errorCode === 'nopermissions' || errorCode === 'required_capability_exception' ||
+      exception === 'required_capability_exception') {
+    return 'MOODLE_NO_PERMISSION';
+  }
+  if (exception === 'webservice_access_exception' || errorCode === 'accessexception') {
+    const msg = String(payload?.message || '').toLowerCase();
+    if (msg.includes('upload')) return 'MOODLE_UPLOAD_DISABLED';
+    return 'MOODLE_NO_PERMISSION';
+  }
+  if (errorCode === 'servicenotavailable' || errorCode === 'webservicenotenabled' || errorCode === 'enablewsdescription') {
+    return 'MOODLE_UNAVAILABLE';
+  }
+  return 'MOODLE_UPLOAD_FAILED';
+}
+
+async function safeMoodleFetch(url, init, { timeoutMs, signal, fetchImpl = globalThis.fetch } = {}) {
+  if (typeof fetchImpl !== 'function') {
+    throw moodleError('MOODLE_NETWORK_ERROR');
+  }
+  if (signal?.aborted) {
+    throw moodleError('MOODLE_CANCELLED');
+  }
+
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, timeoutMs);
+
+  const combinedSignal = signal
+    ? AbortSignal.any([signal, timeoutController.signal])
+    : timeoutController.signal;
+
+  try {
+    const response = await fetchImpl(url, {
+      ...init,
+      redirect: 'manual',
+      signal: combinedSignal
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      throw moodleError('MOODLE_REDIRECT_BLOCKED');
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw moodleError('MOODLE_TOKEN_INVALID');
+    }
+    if (response.status === 404) {
+      throw moodleError('MOODLE_UNAVAILABLE');
+    }
+    if (response.status === 413) {
+      throw moodleError('MOODLE_FILE_TOO_LARGE');
+    }
+    if (response.status >= 500) {
+      throw moodleError('MOODLE_UNAVAILABLE');
+    }
+    if (!response.ok) {
+      throw moodleError('MOODLE_UPLOAD_FAILED');
+    }
+
+    return response;
+  } catch (error) {
+    if (error && typeof error.code === 'string' && Object.hasOwn(MOODLE_ERROR_MESSAGES, error.code)) {
+      throw error;
+    }
+    if (signal?.aborted) {
+      throw moodleError('MOODLE_CANCELLED');
+    }
+    if (timedOut) {
+      throw moodleError('MOODLE_TIMEOUT');
+    }
+    throw moodleError('MOODLE_NETWORK_ERROR');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function parseJsonSafe(response) {
+  let rawText;
+  try {
+    rawText = await response.text();
+  } catch {
+    throw moodleError('MOODLE_UNAVAILABLE');
+  }
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    throw moodleError('MOODLE_UNAVAILABLE');
+  }
+}
+
+async function callMoodleRest(baseUrl, token, wsfunction, extraParams = {}, opts = {}) {
+  const body = new URLSearchParams({
+    wstoken: token,
+    wsfunction,
+    moodlewsrestformat: 'json'
+  });
+  for (const [k, v] of Object.entries(extraParams)) {
+    body.set(k, String(v));
+  }
+
+  const response = await safeMoodleFetch(`${baseUrl}/webservice/rest/server.php`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
+    body: body.toString()
+  }, opts);
+
+  const data = await parseJsonSafe(response);
+  if (data && typeof data === 'object' && !Array.isArray(data) && (data.exception || data.errorcode)) {
+    throw moodleError(classifyMoodleException(data));
+  }
+  return data;
+}
+
+/**
+ * Verifica conectividad, validez del token y permisos para subir a Archivos privados en Moodle.
+ */
+async function verifyMoodleConnection({ baseUrl, token, signal, fetchImpl } = {}) {
+  const normalizedUrl = normalizeMoodleBaseUrl(baseUrl);
+  const validToken = validateMoodleToken(token);
+
+  const info = await callMoodleRest(normalizedUrl, validToken, 'core_webservice_get_site_info', {}, {
+    timeoutMs: VERIFY_TIMEOUT_MS,
+    signal,
+    fetchImpl
+  });
+
+  if (!info || typeof info !== 'object' || Array.isArray(info) || typeof info.sitename !== 'string') {
+    throw moodleError('MOODLE_UNAVAILABLE');
+  }
+  if (info.uploadfiles === 0 || info.uploadfiles === false) {
+    throw moodleError('MOODLE_UPLOAD_DISABLED');
+  }
+  if (info.usercanmanageownfiles === false) {
+    throw moodleError('MOODLE_NO_PERMISSION');
+  }
+  if (Array.isArray(info.functions) && info.functions.length > 0) {
+    const hasPrivateFilesFn = info.functions.some(fn => fn && fn.name === 'core_user_add_user_private_files');
+    if (!hasPrivateFilesFn) {
+      throw moodleError('MOODLE_NO_PERMISSION');
+    }
+  }
+
+  return {
+    status: 'ok',
+    baseUrl: normalizedUrl,
+    siteName: info.sitename.trim().slice(0, 140),
+    release: typeof info.release === 'string' ? info.release.trim().slice(0, 40) : '',
+    username: typeof info.username === 'string' ? info.username.trim().slice(0, 80) : '',
+    canUploadPrivateFiles: true
+  };
+}
+
+/**
+ * Sube un paquete `.h5p` validado a la raíz `/` de los Archivos privados del docente en Moodle:
+ * 1) POST /webservice/upload.php (área draft)
+ * 2) POST /webservice/rest/server.php?wsfunction=core_user_add_user_private_files
+ */
+async function uploadH5PToMoodlePrivateFiles({ baseUrl, token, bytes, fileName, signal, fetchImpl } = {}) {
+  const normalizedUrl = normalizeMoodleBaseUrl(baseUrl);
+  const validToken = validateMoodleToken(token);
+
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || !hasZipSignature(bytes)) {
+    throw moodleError('MOODLE_UPLOAD_FAILED');
+  }
+
+  const safeFileName = sanitizeH5PFileName(fileName);
+
+  // Paso 1: subir al área draft del usuario mediante multipart POST (token en cuerpo, nunca en query).
+  const form = new FormData();
+  form.set('token', validToken);
+  form.set('itemid', '0');
+  form.set('filepath', '/');
+  form.set('file_1', new Blob([bytes], { type: 'application/zip' }), safeFileName);
+
+  const uploadResponse = await safeMoodleFetch(`${normalizedUrl}/webservice/upload.php`, {
+    method: 'POST',
+    body: form
+  }, {
+    timeoutMs: UPLOAD_TIMEOUT_MS,
+    signal,
+    fetchImpl
+  });
+
+  const uploadData = await parseJsonSafe(uploadResponse);
+  if (uploadData && typeof uploadData === 'object' && !Array.isArray(uploadData) && (uploadData.exception || uploadData.errorcode || uploadData.error)) {
+    throw moodleError(classifyMoodleException(uploadData));
+  }
+  if (!Array.isArray(uploadData) || uploadData.length === 0) {
+    throw moodleError('MOODLE_UPLOAD_FAILED');
+  }
+
+  const firstFile = uploadData[0];
+  if (!firstFile || typeof firstFile !== 'object') {
+    throw moodleError('MOODLE_UPLOAD_FAILED');
+  }
+  if (firstFile.error || firstFile.errortype) {
+    throw moodleError(classifyMoodleException(firstFile));
+  }
+
+  const draftItemId = Number(firstFile.itemid);
+  if (!Number.isInteger(draftItemId) || draftItemId <= 0) {
+    throw moodleError('MOODLE_UPLOAD_FAILED');
+  }
+
+  // Paso 2: consolidar el archivo desde draft a Archivos privados (raíz /).
+  await callMoodleRest(normalizedUrl, validToken, 'core_user_add_user_private_files', {
+    draftid: draftItemId
+  }, {
+    timeoutMs: UPLOAD_TIMEOUT_MS,
+    signal,
+    fetchImpl
+  });
+
+  const uploadedName = typeof firstFile.filename === 'string' && firstFile.filename.trim()
+    ? firstFile.filename.trim()
+    : safeFileName;
+
+  return {
+    status: 'ok',
+    baseUrl: normalizedUrl,
+    fileName: uploadedName,
+    privateFilesUrl: `${normalizedUrl}/user/files.php`
+  };
+}
+
+module.exports = {
+  MOODLE_ERROR_MESSAGES,
+  normalizeMoodleBaseUrl,
+  validateMoodleToken,
+  sanitizeH5PFileName,
+  verifyMoodleConnection,
+  uploadH5PToMoodlePrivateFiles
+};

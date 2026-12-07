@@ -173,6 +173,7 @@
     }
 
     function invalidatePreparedReview() {
+      state.lastMoodleExport = null;
       if (state.preparedPackage || state.exportState === 'ready' || state.exportState === 'error') {
         state.preparedPackage = null;
         if (state.exportState !== 'exported') {
@@ -927,21 +928,27 @@
     }
 
     async function handleCancelPrepare() {
-      if (state.exportState !== 'preparing' || preparingCancelRequested) return;
+      const isPreparing = state.exportState === 'preparing';
+      const isUploadingMoodle = state.exportState === 'uploading_moodle';
+      if ((!isPreparing && !isUploadingMoodle) || preparingCancelRequested) return;
       preparingCancelRequested = true;
       const cancelBtn = container?.querySelector('#btn-editor-cancel-prepare');
       const stepEl = container?.querySelector('#editor-progress-step');
       if (cancelBtn) cancelBtn.disabled = true;
-      if (stepEl) stepEl.textContent = 'Cancelando empaquetado…';
+      if (stepEl) stepEl.textContent = isUploadingMoodle ? 'Cancelando envío a Moodle…' : 'Cancelando empaquetado…';
       try {
         const res = await getApi()?.cancelGeneration?.();
         if (res?.status === 'ok' && res.cancelled) return;
       } catch {
         // Permite reintentar cancelar si el canal falló.
       }
-      if (state.exportState === 'preparing') {
+      if (state.exportState === 'preparing' || state.exportState === 'uploading_moodle') {
         preparingCancelRequested = false;
-        if (stepEl) stepEl.textContent = 'No se pudo solicitar la cancelación. El empaquetado sigue en curso.';
+        if (stepEl) {
+          stepEl.textContent = isUploadingMoodle
+            ? 'No se pudo solicitar la cancelación. El envío a Moodle sigue en curso.'
+            : 'No se pudo solicitar la cancelación. El empaquetado sigue en curso.';
+        }
         if (cancelBtn) {
           cancelBtn.disabled = false;
           focusControl(cancelBtn);
@@ -951,7 +958,7 @@
 
     async function handleSaveFile() {
       if (!state.preparedPackage || !state.activity) return;
-      if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file' || state.exportState === 'uploading_moodle') return;
       if (state.preparedPackage.revision !== state.activity.revision) {
         invalidatePreparedReview();
         state.exportTone = 'error';
@@ -1078,6 +1085,118 @@
         state.exportMessage = 'No se pudo guardar el archivo. Inténtalo nuevamente.';
         syncIncremental();
         focusControl('#btn-editor-save-file');
+      }
+    }
+
+    async function handleExportMoodle() {
+      if (!state.preparedPackage || !state.activity) return;
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file' || state.exportState === 'uploading_moodle') return;
+      if (state.preparedPackage.revision !== state.activity.revision) {
+        invalidatePreparedReview();
+        state.exportTone = 'error';
+        state.exportMessage = 'Hubo cambios después de preparar el archivo. Confirma la revisión nuevamente antes de enviar a Moodle.';
+        syncIncremental();
+        focusControl('#btn-editor-confirm-prepare');
+        return;
+      }
+
+      const bridge = getApi();
+      if (!bridge?.exportH5PToMoodle) return;
+
+      const token = contextToken;
+      const isCurrent = () => token === contextToken;
+
+      // Flujo Just-in-Time si Moodle aún no está configurado
+      if (root?.configManager?.isMoodleConfigured && !root.configManager.isMoodleConfigured()) {
+        if (typeof root.configManager.openMoodleConfig === 'function') {
+          root.configManager.openMoodleConfig(() => {
+            if (isCurrent()) void handleExportMoodle();
+          }, isCurrent);
+          return;
+        }
+      }
+
+      state.exportState = 'uploading_moodle';
+      state.exportTone = 'progress';
+      state.exportMessage = 'Enviando archivo H5P a tus Archivos privados de Moodle…';
+      preparingCancelRequested = false;
+      syncIncremental();
+
+      try {
+        const suggestedName = sanitizeSuggestedFileName(state.activity.title, state.activity.activityType);
+        const result = await bridge.exportH5PToMoodle({
+          packageId: state.preparedPackage.packageId,
+          suggestedName
+        });
+        if (!isCurrent()) {
+          if (result?.status === 'ok') {
+            notifyToast(`Archivo «${result.fileName || suggestedName}» enviado a tus Archivos privados de Moodle.`, 'success');
+          }
+          return;
+        }
+
+        if (result?.status !== 'ok') {
+          if (result?.code === 'MOODLE_NOT_CONFIGURED' && typeof root?.configManager?.openMoodleConfig === 'function') {
+            state.exportState = 'ready';
+            state.exportTone = 'info';
+            state.exportMessage = result.message || 'Configura la conexión con Moodle antes de enviar.';
+            syncIncremental();
+            root.configManager.openMoodleConfig(() => {
+              if (isCurrent()) void handleExportMoodle();
+            }, isCurrent);
+            return;
+          }
+          if (result?.code === 'REVISION_CONFLICT' || result?.code === 'NOT_FOUND') {
+            state.preparedPackage = null;
+            state.lastMoodleExport = null;
+            state.exportState = 'idle';
+            state.exportTone = 'error';
+            state.exportMessage = result.message || 'La revisión cambió. Confirma y prepara el archivo nuevamente.';
+            syncIncremental();
+            focusControl('#btn-editor-confirm-prepare');
+            return;
+          }
+          state.exportState = 'ready';
+          state.exportTone = result?.code === 'MOODLE_CANCELLED' ? 'info' : 'error';
+          state.exportMessage = result?.message || 'No se pudo enviar el archivo a Moodle. Inténtalo nuevamente.';
+          syncIncremental();
+          focusControl('#btn-editor-export-moodle');
+          return;
+        }
+
+        const fileLabel = result.fileName ? `«${result.fileName}»` : 'el archivo H5P';
+        const siteLabel = result.siteName ? ` en ${result.siteName}` : ' en Moodle';
+        state.lastMoodleExport = {
+          fileName: result.fileName || suggestedName,
+          baseUrl: result.baseUrl || '',
+          privateFilesUrl: result.privateFilesUrl || '',
+          siteName: result.siteName || ''
+        };
+        state.exportState = 'ready';
+        state.exportTone = 'success';
+        state.exportMessage = `Archivo ${fileLabel} enviado a tus Archivos privados${siteLabel}. También puedes guardar una copia local en disco.`;
+        syncIncremental();
+        focusControl(state.lastMoodleExport.privateFilesUrl ? '#btn-editor-open-moodle' : '#btn-editor-save-file');
+      } catch {
+        if (!isCurrent()) return;
+        state.exportState = 'ready';
+        state.exportTone = 'error';
+        state.exportMessage = 'No se pudo enviar el archivo a Moodle. Inténtalo nuevamente.';
+        syncIncremental();
+        focusControl('#btn-editor-export-moodle');
+      } finally {
+        preparingCancelRequested = false;
+      }
+    }
+
+    async function handleOpenMoodleFiles() {
+      const url = state.lastMoodleExport?.privateFilesUrl;
+      const bridge = getApi();
+      if (!url || !bridge?.openExternalUrl) return;
+      try {
+        await bridge.openExternalUrl(url);
+      } catch {
+        notifyToast('No se pudo abrir la página de Archivos privados en el navegador.', 'error');
       }
     }
 
@@ -1425,6 +1544,12 @@
           case 'save-file':
             void handleSaveFile();
             break;
+          case 'export-moodle':
+            void handleExportMoodle();
+            break;
+          case 'open-moodle-files':
+            void handleOpenMoodleFiles();
+            break;
           case 'reveal-file':
             void handleRevealFile();
             break;
@@ -1480,7 +1605,7 @@
       const deferServerClose = state.exportState === 'saving_file';
       const toRelease = [...(state.ephemeralDocs || [])];
       state.ephemeralDocs = [];
-      if (state.exportState === 'preparing') {
+      if (state.exportState === 'preparing' || state.exportState === 'uploading_moodle') {
         try { await getApi()?.cancelGeneration?.(); } catch {}
       }
       if (flushFirst && autosave && closingSessionId && (autosave.hasPending() || autosave.isSaving())) {

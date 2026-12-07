@@ -25,11 +25,20 @@
     hasKey: false,
     maskedKey: '',
     storageError: false,
+    moodleConfigured: false,
+    moodleBaseUrl: '',
+    moodleMaskedToken: '',
+    moodleSiteName: '',
+    moodleStorageError: false,
     notificationsEnabled: true,
     notificationsSupported: true,
     isEditingKey: false,
     isConfirmingRemoveKey: false,
+    isEditingMoodle: false,
+    isConfirmingRemoveMoodle: false,
+    verifiedMoodleSiteName: '',
     onSuccessCallback: null,
+    onMoodleSuccessCallback: null,
     listeners: []
   };
   let backupBusy = false;
@@ -141,6 +150,30 @@
         return window.academicAPI.setNotificationSettings({ enabled: Boolean(enabled) });
       }
       return { enabled: Boolean(enabled), supported: false };
+    },
+    async getMoodleConfigStatus() {
+      if (window.academicAPI && typeof window.academicAPI.getMoodleConfigStatus === 'function') {
+        return window.academicAPI.getMoodleConfigStatus();
+      }
+      return { status: 'ok', configured: false, baseUrl: '', maskedToken: '', siteName: '' };
+    },
+    async saveMoodleConfig(payload) {
+      if (window.academicAPI && typeof window.academicAPI.saveMoodleConfig === 'function') {
+        return window.academicAPI.saveMoodleConfig(payload);
+      }
+      return { status: 'error', code: 'NOT_AVAILABLE', message: 'Esta función solo está disponible en la aplicación de escritorio.' };
+    },
+    async verifyMoodleConnection(candidate) {
+      if (window.academicAPI && typeof window.academicAPI.verifyMoodleConnection === 'function') {
+        return window.academicAPI.verifyMoodleConnection(candidate);
+      }
+      return { status: 'error', code: 'NOT_AVAILABLE', message: 'Esta función solo está disponible en la aplicación de escritorio.' };
+    },
+    async removeMoodleConfig() {
+      if (window.academicAPI && typeof window.academicAPI.removeMoodleConfig === 'function') {
+        return window.academicAPI.removeMoodleConfig();
+      }
+      return { status: 'ok', configured: false, baseUrl: '', maskedToken: '', siteName: '' };
     }
   };
 
@@ -187,13 +220,40 @@
     }
   }
 
+  async function refreshMoodleStatus() {
+    try {
+      const res = await api.getMoodleConfigStatus();
+      if (res?.status === 'ok') {
+        state.moodleConfigured = Boolean(res.configured);
+        state.moodleBaseUrl = res.baseUrl || '';
+        state.moodleMaskedToken = res.maskedToken || '';
+        state.moodleSiteName = res.siteName || '';
+        state.moodleStorageError = false;
+      } else {
+        state.moodleConfigured = false;
+        state.moodleBaseUrl = '';
+        state.moodleMaskedToken = '';
+        state.moodleSiteName = '';
+        state.moodleStorageError = res?.code === 'SECURE_STORAGE_UNAVAILABLE';
+      }
+    } catch {
+      state.moodleConfigured = false;
+      state.moodleBaseUrl = '';
+      state.moodleMaskedToken = '';
+      state.moodleSiteName = '';
+      state.moodleStorageError = true;
+    }
+  }
+
   /**
    * Abre el modal de configuración general (Opciones)
    */
   async function openSettingsModal() {
-    await Promise.all([refreshStatus(), refreshNotificationSettings()]);
+    await Promise.all([refreshStatus(), refreshMoodleStatus(), refreshNotificationSettings()]);
     state.isEditingKey = !state.hasKey;
-    renderSettingsModal(false);
+    state.isEditingMoodle = !state.moodleConfigured;
+    state.verifiedMoodleSiteName = state.moodleSiteName || '';
+    renderSettingsModal('general');
   }
 
   /**
@@ -209,7 +269,21 @@
     }
     state.onSuccessCallback = onSuccess;
     state.isEditingKey = true;
-    renderSettingsModal(true);
+    renderSettingsModal('gemini');
+  }
+
+  /**
+   * Abre el modal Just-in-Time enfocado en la conexión con Moodle (Archivos privados)
+   * @param {Function} [onSuccess] Callback al guardar la conexión
+   */
+  async function openMoodleConfig(onSuccess = null, isCurrent = () => true) {
+    await refreshMoodleStatus();
+    if (!isCurrent()) return;
+    state.onMoodleSuccessCallback = typeof onSuccess === 'function' ? onSuccess : null;
+    state.isEditingMoodle = true;
+    state.isConfirmingRemoveMoodle = false;
+    state.verifiedMoodleSiteName = state.moodleSiteName || '';
+    renderSettingsModal('moodle');
   }
 
   // =========================================================================
@@ -462,7 +536,7 @@
       <section class="settings-section backup-settings-section">
         <div class="settings-section-header">
           <h4 class="settings-section-title">Datos y copias de seguridad</h4>
-          <p class="settings-section-desc">La copia guarda los metadatos de ramos, proyectos, borradores y Papelera. El contenido editable y las instrucciones de generación permanecen en el equipo. La copia omite la clave de Gemini, los documentos fuente, los archivos .h5p y sus ubicaciones.</p>
+          <p class="settings-section-desc">La copia guarda los metadatos de ramos, proyectos, borradores y Papelera. El contenido editable y las instrucciones de generación permanecen en el equipo. La copia omite la clave de Gemini, el token de Moodle, los documentos fuente, los archivos .h5p y sus ubicaciones.</p>
         </div>
         <div class="backup-actions-row">
           <button type="button" class="btn-secondary" id="btn-export-backup">Crear copia</button>
@@ -471,7 +545,7 @@
         <div class="backup-preview hidden" id="backup-preview" aria-live="polite">
           <strong>Contenido de la copia</strong>
           <p id="backup-preview-summary"></p>
-          <p class="backup-privacy-note">La clave actual de Gemini se conservará. Los proyectos restaurados no tendrán una ubicación de archivo; sus archivos .h5p originales no se copian.</p>
+          <p class="backup-privacy-note">La clave actual de Gemini y la conexión con Moodle se conservarán. Los proyectos restaurados no tendrán una ubicación de archivo; sus archivos .h5p originales no se copian.</p>
           <div class="backup-restore-options" id="backup-restore-options">
             <button type="button" class="btn-secondary" id="btn-merge-backup">Combinar con mis datos</button>
             <button type="button" class="btn-text-danger" id="btn-prepare-replace-backup">Reemplazar mis datos</button>
@@ -490,25 +564,160 @@
   }
 
   /**
-   * Renderiza el contenido del modal de opciones / clave API
-   * @param {boolean} isJustInTime Indica si se abrió de forma contextual desde una acción
+   * Genera el HTML de la sección de conexión con Moodle (Archivos privados)
    */
-  function renderSettingsModal(isJustInTime = false) {
+  function getMoodleSectionHTML(isJustInTime = false) {
+    let moodleContentHTML = '';
+
+    if (state.isConfirmingRemoveMoodle) {
+      moodleContentHTML = `
+        <div class="api-key-remove-confirmation" role="group" aria-label="Confirmar eliminación de la conexión con Moodle">
+          <p>¿Deseas eliminar la conexión con Moodle? Podrás volver a configurarla cuando necesites enviar actividades.</p>
+          <div class="api-key-card-actions">
+            <button type="button" class="btn-secondary" id="btn-cancel-remove-moodle">Cancelar</button>
+            <button type="button" class="btn-text-danger" id="btn-confirm-remove-moodle">Eliminar conexión</button>
+          </div>
+        </div>
+      `;
+    } else if (state.moodleConfigured && !state.isEditingMoodle) {
+      const badgeLabel = state.moodleSiteName
+        ? `Conectado a ${state.moodleSiteName}`
+        : 'Conexión con Moodle guardada';
+      moodleContentHTML = `
+        <div class="api-key-configured-card">
+          <div class="api-key-status-row">
+            <div class="api-key-badge-success">
+              <svg class="icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                <polyline points="22 4 12 14.01 9 11.01"></polyline>
+              </svg>
+              <span>${escapeHtml(badgeLabel)}</span>
+            </div>
+            <code class="api-key-masked">${escapeHtml(state.moodleMaskedToken)}</code>
+          </div>
+          <p class="moodle-url-display">${escapeHtml(state.moodleBaseUrl)}</p>
+          <div class="api-key-card-actions">
+            <button type="button" class="btn-secondary" id="btn-verify-moodle">Probar conexión</button>
+            <button type="button" class="btn-secondary" id="btn-change-moodle">Cambiar</button>
+            <button type="button" class="btn-text-danger" id="btn-remove-moodle">Eliminar</button>
+          </div>
+        </div>
+      `;
+    } else {
+      moodleContentHTML = `
+        <form id="form-moodle-config" class="api-key-form">
+          <div class="form-group">
+            <label for="input-moodle-url" class="form-label">
+              Dirección de Moodle (URL) <span class="required-indicator">*</span>
+            </label>
+            <input
+              type="url"
+              id="input-moodle-url"
+              class="form-control"
+              placeholder="https://lms.ucm.cl"
+              value="${escapeHtml(state.moodleBaseUrl)}"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+          </div>
+          <div class="form-group">
+            <label for="input-moodle-token" class="form-label">
+              Token personal de Moodle ${state.moodleConfigured ? '(déjalo vacío para conservar el actual)' : '<span class="required-indicator">*</span>'}
+            </label>
+            <div class="api-key-input-wrap">
+              <input
+                type="password"
+                id="input-moodle-token"
+                class="form-control"
+                placeholder="${state.moodleConfigured ? '•••••••••••• (conserva el token actual)' : 'Token de Moodle mobile web service'}"
+                autocomplete="off"
+                spellcheck="false"
+                ${state.moodleConfigured ? '' : 'required'}
+              />
+              <button
+                type="button"
+                class="btn-icon btn-toggle-pwd"
+                id="btn-toggle-moodle-token-visibility"
+                title="Mostrar u ocultar token"
+                aria-label="Mostrar u ocultar token de Moodle"
+              >
+                <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </button>
+            </div>
+            <details class="moodle-guide-box">
+              <summary>¿Cómo obtener tu token? (Preferencias → Claves de seguridad)</summary>
+              <ol>
+                <li>Abre tu perfil en Moodle y entra en <em>Preferencias → Claves de seguridad</em>.</li>
+                <li>Copia la clave del servicio <em>Moodle mobile web service</em>.</li>
+                <li>Las actividades se envían a la raíz de tus <strong>Archivos privados</strong> (sin instalar plugins en el LMS).</li>
+              </ol>
+            </details>
+          </div>
+          <div class="api-key-actions-row">
+            <button type="button" class="btn-secondary" id="btn-verify-moodle">Probar conexión</button>
+            ${state.moodleConfigured ? '<button type="button" class="btn-secondary" id="btn-cancel-edit-moodle">Cancelar</button>' : ''}
+            <button type="submit" class="btn-primary" id="btn-save-moodle">
+              ${state.moodleConfigured ? 'Actualizar conexión' : 'Guardar conexión'}
+            </button>
+          </div>
+        </form>
+      `;
+    }
+
+    return `
+      <section class="settings-section" id="settings-section-moodle">
+        <div class="settings-section-header">
+          <h4 class="settings-section-title">${isJustInTime ? 'Conecta tu cuenta de Moodle' : 'Conexión con Moodle (LMS)'}</h4>
+          <p class="settings-section-desc">
+            ${isJustInTime
+              ? 'Configura la dirección y el token personal de tu Moodle para enviar archivos .h5p directamente a tus Archivos privados.'
+              : 'Envía los paquetes .h5p generados directamente a tus Archivos privados de Moodle. El token se guarda cifrado localmente y nunca se incluye en copias de seguridad.'}
+          </p>
+        </div>
+        ${state.moodleStorageError ? `
+          <div class="api-key-security-warning" role="alert">
+            No se pudo acceder al almacenamiento seguro del sistema. Revisa el llavero del equipo para guardar el token de Moodle.
+          </div>
+        ` : ''}
+        ${moodleContentHTML}
+        <p id="moodle-verification-status" class="api-key-verification" role="status" aria-live="polite" aria-atomic="true"></p>
+      </section>
+    `;
+  }
+
+  /**
+   * Renderiza el contenido del modal de opciones / clave API / Moodle
+   * @param {'general'|'gemini'|'moodle'|boolean} mode
+   */
+  function renderSettingsModal(mode = 'general') {
     const modal = document.getElementById('modal-settings');
     if (!modal) return;
 
-    const headerTitle = isJustInTime
+    const resolvedMode = mode === true ? 'gemini' : (mode === false ? 'general' : mode);
+    const isJustInTime = resolvedMode === 'gemini' || resolvedMode === 'moodle';
+
+    const headerTitle = resolvedMode === 'gemini'
       ? 'Clave de Inteligencia Artificial Requerida'
-      : 'Opciones y Configuración';
+      : resolvedMode === 'moodle'
+        ? 'Conexión con Moodle (Archivos privados)'
+        : 'Opciones y Configuración';
 
     let bodyContent = '';
-    if (isJustInTime) {
+    if (resolvedMode === 'gemini') {
       bodyContent = getApiKeySectionHTML(true);
+    } else if (resolvedMode === 'moodle') {
+      bodyContent = getMoodleSectionHTML(true);
     } else {
       bodyContent = `
         ${getThemeSectionHTML()}
         <hr class="settings-divider" />
         ${getApiKeySectionHTML(false)}
+        <hr class="settings-divider" />
+        ${getMoodleSectionHTML(false)}
         <hr class="settings-divider" />
         ${getDataBackupSectionHTML()}
       `;
@@ -548,7 +757,10 @@
     const resetModalState = () => {
       state.isEditingKey = false;
       state.isConfirmingRemoveKey = false;
+      state.isEditingMoodle = false;
+      state.isConfirmingRemoveMoodle = false;
       state.onSuccessCallback = null;
+      state.onMoodleSuccessCallback = null;
       pendingBackupId = null;
     };
 
@@ -560,8 +772,12 @@
       }
     };
 
+    const initialFocus = resolvedMode === 'moodle'
+      ? (state.isConfirmingRemoveMoodle ? '#btn-cancel-remove-moodle' : '#input-moodle-url')
+      : (state.isConfirmingRemoveKey ? '#btn-cancel-remove-api-key' : '#input-gemini-key');
+
     window.uiDialog?.open(modal, {
-      focus: state.isConfirmingRemoveKey ? '#btn-cancel-remove-api-key' : '#input-gemini-key',
+      focus: initialFocus,
       onEscape: closeModal,
       onClose: resetModalState
     });
@@ -737,7 +953,7 @@
     if (btnChange) {
       btnChange.addEventListener('click', () => {
         state.isEditingKey = true;
-        renderSettingsModal(isJustInTime);
+        renderSettingsModal(resolvedMode);
       });
     }
 
@@ -746,7 +962,7 @@
     if (btnCancelEdit) {
       btnCancelEdit.addEventListener('click', () => {
         state.isEditingKey = false;
-        renderSettingsModal(isJustInTime);
+        renderSettingsModal(resolvedMode);
       });
     }
 
@@ -755,7 +971,7 @@
     if (btnRemove) {
       btnRemove.addEventListener('click', () => {
         state.isConfirmingRemoveKey = true;
-        renderSettingsModal(isJustInTime);
+        renderSettingsModal(resolvedMode);
       });
     }
 
@@ -763,7 +979,7 @@
     if (btnCancelRemove) {
       btnCancelRemove.addEventListener('click', () => {
         state.isConfirmingRemoveKey = false;
-        renderSettingsModal(isJustInTime);
+        renderSettingsModal(resolvedMode);
       });
     }
 
@@ -777,7 +993,7 @@
           await refreshStatus();
           state.isConfirmingRemoveKey = false;
           state.isEditingKey = true;
-          renderSettingsModal(isJustInTime);
+          renderSettingsModal(resolvedMode);
         } catch (err) {
           btnConfirmRemove.disabled = false;
           btnConfirmRemove.textContent = 'Eliminar clave';
@@ -895,6 +1111,176 @@
         }
       });
     }
+
+    // =========================================================================
+    // EVENTOS DE CONEXIÓN CON MOODLE
+    // =========================================================================
+    const moodleUrlInput = document.getElementById('input-moodle-url');
+    const moodleTokenInput = document.getElementById('input-moodle-token');
+    const moodleVerifyBtn = document.getElementById('btn-verify-moodle');
+    const moodleStatusEl = document.getElementById('moodle-verification-status');
+    const moodleToggleBtn = document.getElementById('btn-toggle-moodle-token-visibility');
+
+    document.getElementById('btn-change-moodle')?.addEventListener('click', () => {
+      state.isEditingMoodle = true;
+      state.isConfirmingRemoveMoodle = false;
+      renderSettingsModal(resolvedMode);
+    });
+
+    document.getElementById('btn-cancel-edit-moodle')?.addEventListener('click', () => {
+      state.isEditingMoodle = false;
+      renderSettingsModal(resolvedMode);
+    });
+
+    document.getElementById('btn-remove-moodle')?.addEventListener('click', () => {
+      state.isConfirmingRemoveMoodle = true;
+      renderSettingsModal(resolvedMode);
+    });
+
+    document.getElementById('btn-cancel-remove-moodle')?.addEventListener('click', () => {
+      state.isConfirmingRemoveMoodle = false;
+      renderSettingsModal(resolvedMode);
+    });
+
+    document.getElementById('btn-confirm-remove-moodle')?.addEventListener('click', async (event) => {
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Eliminando…';
+      try {
+        await api.removeMoodleConfig();
+        await refreshMoodleStatus();
+        state.isConfirmingRemoveMoodle = false;
+        state.isEditingMoodle = true;
+        state.verifiedMoodleSiteName = '';
+        renderSettingsModal(resolvedMode);
+        window.uiMessage?.('Conexión con Moodle eliminada.', 'info');
+      } catch {
+        btn.disabled = false;
+        btn.textContent = 'Eliminar conexión';
+        window.uiMessage?.('No se pudo eliminar la conexión con Moodle.', 'error');
+      }
+    });
+
+    if (moodleToggleBtn && moodleTokenInput) {
+      moodleToggleBtn.addEventListener('click', () => {
+        const isPwd = moodleTokenInput.type === 'password';
+        moodleTokenInput.type = isPwd ? 'text' : 'password';
+        moodleToggleBtn.classList.toggle('active', isPwd);
+      });
+    }
+
+    if (moodleVerifyBtn && moodleStatusEl) {
+      moodleVerifyBtn.addEventListener('click', async () => {
+        const candidateUrl = moodleUrlInput ? moodleUrlInput.value.trim() : undefined;
+        const candidateToken = moodleTokenInput ? moodleTokenInput.value.trim() : undefined;
+        if (moodleUrlInput && !candidateUrl) {
+          moodleStatusEl.className = 'api-key-verification api-key-verification-error';
+          setLiveStatus(moodleStatusEl, 'Ingresa la dirección de tu Moodle para probar la conexión.', true);
+          return;
+        }
+        if (moodleTokenInput && !candidateToken && !state.moodleConfigured) {
+          moodleStatusEl.className = 'api-key-verification api-key-verification-error';
+          setLiveStatus(moodleStatusEl, 'Ingresa tu token personal de Moodle para probar la conexión.', true);
+          return;
+        }
+        moodleVerifyBtn.disabled = true;
+        moodleStatusEl.className = 'api-key-verification';
+        setLiveStatus(moodleStatusEl, 'Comprobando conexión con Moodle…');
+        try {
+          const payload = {};
+          if (candidateUrl) payload.baseUrl = candidateUrl;
+          if (candidateToken) payload.token = candidateToken;
+          const res = await api.verifyMoodleConnection(Object.keys(payload).length > 0 ? payload : null);
+          if (res?.status === 'ok') {
+            state.verifiedMoodleSiteName = res.siteName || '';
+            const label = res.siteName
+              ? `Conexión verificada con ${res.siteName}${res.release ? ` (Moodle ${res.release.split(' ')[0]})` : ''}. Archivos privados disponibles.`
+              : 'Conexión con Moodle verificada. Archivos privados disponibles.';
+            moodleStatusEl.className = 'api-key-verification api-key-verification-success';
+            setLiveStatus(moodleStatusEl, label, false);
+          } else {
+            moodleStatusEl.className = 'api-key-verification api-key-verification-error';
+            setLiveStatus(moodleStatusEl, res?.message || 'No se pudo comprobar la conexión con Moodle.', true);
+          }
+        } catch {
+          moodleStatusEl.className = 'api-key-verification api-key-verification-error';
+          setLiveStatus(moodleStatusEl, 'No se pudo comprobar la conexión con Moodle.', true);
+        } finally {
+          if (moodleVerifyBtn.isConnected) moodleVerifyBtn.disabled = false;
+        }
+      });
+
+      const clearMoodleStatus = () => {
+        moodleStatusEl.className = 'api-key-verification';
+        setLiveStatus(moodleStatusEl, '');
+      };
+      moodleUrlInput?.addEventListener('input', clearMoodleStatus);
+      moodleTokenInput?.addEventListener('input', clearMoodleStatus);
+    }
+
+    const formMoodle = document.getElementById('form-moodle-config');
+    if (formMoodle) {
+      formMoodle.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const rawUrl = moodleUrlInput?.value.trim() || '';
+        const rawToken = moodleTokenInput?.value.trim() || '';
+        if (!rawUrl) {
+          moodleStatusEl.className = 'api-key-verification api-key-verification-error';
+          setLiveStatus(moodleStatusEl, 'Ingresa la dirección de Moodle para continuar.', true);
+          return;
+        }
+        if (!rawToken && !state.moodleConfigured) {
+          moodleStatusEl.className = 'api-key-verification api-key-verification-error';
+          setLiveStatus(moodleStatusEl, 'Ingresa tu token personal de Moodle para continuar.', true);
+          return;
+        }
+
+        const saveBtn = document.getElementById('btn-save-moodle');
+        const originalLabel = saveBtn ? saveBtn.textContent : '';
+        if (saveBtn) {
+          saveBtn.disabled = true;
+          saveBtn.textContent = 'Guardando…';
+        }
+        try {
+          const payload = { baseUrl: rawUrl, siteName: state.verifiedMoodleSiteName || state.moodleSiteName || '' };
+          if (rawToken) payload.token = rawToken;
+          const res = await api.saveMoodleConfig(payload);
+          if (res?.status !== 'ok') {
+            if (moodleStatusEl) {
+              moodleStatusEl.className = 'api-key-verification api-key-verification-error';
+              setLiveStatus(moodleStatusEl, res?.message || 'No se pudo guardar la conexión con Moodle.', true);
+            }
+            return;
+          }
+          if (moodleTokenInput) moodleTokenInput.value = '';
+          state.moodleConfigured = Boolean(res.configured);
+          state.moodleBaseUrl = res.baseUrl || '';
+          state.moodleMaskedToken = res.maskedToken || '';
+          state.moodleSiteName = res.siteName || '';
+          state.moodleStorageError = false;
+          state.isEditingMoodle = false;
+
+          const cb = state.onMoodleSuccessCallback;
+          if (resolvedMode === 'moodle') {
+            closeModal();
+          } else {
+            renderSettingsModal(resolvedMode);
+          }
+          window.uiMessage?.('Conexión con Moodle guardada de forma segura.', 'success');
+          if (typeof cb === 'function') cb();
+        } catch {
+          if (moodleStatusEl) {
+            moodleStatusEl.className = 'api-key-verification api-key-verification-error';
+            setLiveStatus(moodleStatusEl, 'No se pudo guardar la conexión con Moodle de forma segura.', true);
+          }
+        } finally {
+          if (saveBtn?.isConnected) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = originalLabel;
+          }
+        }
+      });
+    }
   }
 
   // =========================================================================
@@ -921,7 +1307,7 @@
   }
 
   async function init() {
-    await refreshStatus();
+    await Promise.all([refreshStatus(), refreshMoodleStatus()]);
 
     // Conectar botón "Opciones" en el menú lateral
     const btnMenuSettings = document.getElementById('menu-opt-settings');
@@ -939,9 +1325,18 @@
     init,
     openSettingsModal,
     requireApiKey,
+    openMoodleConfig,
     refreshStatus,
+    refreshMoodleStatus,
     hasApiKey: () => state.hasKey,
     getApiKeyStatus: () => ({ hasKey: state.hasKey, maskedKey: state.maskedKey }),
+    isMoodleConfigured: () => state.moodleConfigured,
+    getMoodleConfigStatus: () => ({
+      configured: state.moodleConfigured,
+      baseUrl: state.moodleBaseUrl,
+      maskedToken: state.moodleMaskedToken,
+      siteName: state.moodleSiteName
+    }),
     onStatusChange: (callback) => {
       if (typeof callback === 'function') {
         state.listeners.push(callback);
