@@ -34,8 +34,9 @@ async function packH5PFromPrepared(prepared, options = {}) {
 
   const loadOpts = options.templatesDir ? { templatesDir: options.templatesDir } : {};
   const zip = await createBasePackageZip(prepared.type, loadOpts);
-  zip.file('h5p.json', JSON.stringify(prepared.metadata));
-  zip.file('content/content.json', JSON.stringify(prepared.content));
+  // createFolders: false evita entradas explícitas "content/" que Moodle (H5PValidator) rechaza con not-in-whitelist.
+  zip.file('h5p.json', JSON.stringify(prepared.metadata), { createFolders: false });
+  zip.file('content/content.json', JSON.stringify(prepared.content), { createFolders: false });
 
   const bytes = await zip.generateAsync({
     type: 'nodebuffer',

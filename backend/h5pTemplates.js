@@ -623,21 +623,23 @@ async function createBasePackageZip(templateType, { templatesDir = TEMPLATES_DIR
     const top = entryPath.split('/')[0];
     if (!allowedDirs.has(top)) continue;
     const item = bundleZip.files[entryPath];
-    if (item.dir) {
-      outZip.folder(entryPath.replace(/\/$/, ''));
-    } else {
-      const data = await item.async('nodebuffer');
-      outZip.file(entryPath, data);
-    }
+    // Moodle (h5p-php-library / H5PValidator::isValidPackage) valida cada entrada del ZIP
+    // contra la lista blanca de extensiones sin omitir directorios terminados en '/'.
+    if (item.dir) continue;
+    const data = await item.async('nodebuffer');
+    outZip.file(entryPath, data, { createFolders: false });
   }
 
   return outZip;
 }
 
-function validateZipEntryPath(entryPath) {
+function validateZipEntryPath(entryPath, isDir = false) {
   if (typeof entryPath !== 'string' || entryPath.length === 0 ||
       entryPath.startsWith('/') || entryPath.includes('\\') || entryPath.includes('\0')) {
     throw templateError('INVALID_PACKAGE_PATH', `Ruta inválida dentro del paquete H5P: ${entryPath}`);
+  }
+  if (isDir || entryPath.endsWith('/')) {
+    throw templateError('INVALID_PACKAGE_PATH', `Entrada de directorio explícita no compatible con Moodle H5P: ${entryPath}`);
   }
   const segments = entryPath.split('/').filter(Boolean);
   if (segments.some(seg => seg === '..' || seg === '.' || seg === '__MACOSX' || seg === '.DS_Store')) {
@@ -662,7 +664,7 @@ async function validateH5PPackage(buffer) {
 
   const allPaths = Object.keys(zip.files);
   for (const entryPath of allPaths) {
-    validateZipEntryPath(entryPath);
+    validateZipEntryPath(entryPath, Boolean(zip.files[entryPath]?.dir));
   }
 
   const h5pFile = zip.file('h5p.json');

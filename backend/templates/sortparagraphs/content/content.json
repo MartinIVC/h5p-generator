@@ -7,8 +7,18 @@
   "overallFeedback": [
     {
       "from": 0,
+      "to": 59,
+      "feedback": "Revisa el orden de los párrafos e inténtalo de nuevo."
+    },
+    {
+      "from": 60,
+      "to": 99,
+      "feedback": "¡Buen avance! Revisa los párrafos restantes."
+    },
+    {
+      "from": 100,
       "to": 100,
-      "feedback": "Obtuviste @score de @total puntos."
+      "feedback": "¡Excelente! Ordenaste todos los párrafos correctamente."
     }
   ],
   "behaviour": {
