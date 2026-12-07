@@ -82,6 +82,7 @@
     dialog = null,
     onBack = null,
     onExported = null,
+    onCreateAnother = null,
     onSessionClosed = null,
     onOpenSource = null,
     pickEvidence = null,
@@ -100,6 +101,7 @@
     let contextToken = 0;
     let resizeObserver = null;
     let backCallback = onBack;
+    let createAnotherCallback = onCreateAnother;
     let openSourceCallback = onOpenSource;
     let activeDocIdsCallback = getActiveDocumentIds;
     let preparingCancelRequested = false;
@@ -983,9 +985,15 @@
           courseId: saveContext.courseId
         });
 
+        const savedFileLabel = typeof result?.fileName === 'string' && result.fileName.trim()
+          ? `«${result.fileName.trim()}»`
+          : 'el archivo H5P';
+        const savedFolderLabel = typeof result?.folderName === 'string' && result.folderName.trim()
+          ? ` en la carpeta «${result.folderName.trim()}»`
+          : '';
         const savedMessage = result?.projectSaved
-          ? 'Archivo H5P guardado y añadido a tus proyectos.'
-          : 'Archivo H5P guardado en tu equipo. Aviso: no se pudo registrar en tus proyectos; tu borrador editable se conservó.';
+          ? `Archivo ${savedFileLabel} guardado${savedFolderLabel} y registrado en tus proyectos.`
+          : `Archivo ${savedFileLabel} guardado${savedFolderLabel}. Aviso: no se pudo registrar en tus proyectos; tu borrador editable se conservó para que puedas reintentarlo.`;
         const savedTone = result?.projectSaved ? 'success' : 'warning';
 
         if (!isCurrent()) {
@@ -1047,7 +1055,7 @@
           void releaseEphemeralDocs(toRelease);
           if (typeof onExported === 'function') onExported(result, saveContext);
           syncIncremental();
-          focusControl(result.projectId ? '#btn-editor-reveal-file' : '#btn-editor-back-config');
+          focusControl(result.projectId ? '#btn-editor-reveal-file' : (container?.querySelector('#btn-editor-create-another') ? '#btn-editor-create-another' : '#btn-editor-back-config'));
         } else {
           state.exportState = 'exported_warning';
           state.exportTone = 'warning';
@@ -1088,6 +1096,51 @@
         state.exportTone = 'error';
         state.exportMessage = 'No se pudo abrir la carpeta del archivo guardado.';
         syncIncremental();
+      }
+    }
+
+    async function handleCreateAnother() {
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
+      const targetCourseId = state.courseId || 'unassigned';
+      const targetOrigin = state.origin;
+
+      if (state.sessionId) {
+        if (autosave && (autosave.hasPending() || autosave.isSaving())) {
+          await autosave.flush();
+        }
+        const dlg = getDialog();
+        if (state.saveState === 'error') {
+          const confirmed = dlg?.confirm
+            ? await dlg.confirm({
+                title: '¿Crear otra actividad sin guardar cambios pendientes?',
+                message: 'Hay cambios recientes que no se pudieron guardar en el borrador. Si creas otra actividad ahora, esos cambios se perderán.',
+                confirmLabel: 'Descartar y crear otra'
+              })
+            : false;
+          if (!confirmed) {
+            focusControl('#btn-editor-retry-save');
+            return;
+          }
+        } else if (dlg?.confirm) {
+          const confirmed = await dlg.confirm({
+            title: '¿Crear otra actividad?',
+            message: state.exportState === 'exported_warning'
+              ? 'El archivo .h5p se guardó, pero aún no figura en tus proyectos. Tu borrador editable seguirá disponible en Borradores para reintentarlo más tarde.'
+              : 'Tu actividad actual quedará guardada en Borradores para retomarla cuando quieras.',
+            confirmLabel: 'Crear otra actividad'
+          });
+          if (!confirmed) {
+            focusControl('#btn-editor-create-another');
+            return;
+          }
+        }
+        await closeSession({ flushFirst: state.saveState !== 'error' });
+      }
+
+      if (typeof createAnotherCallback === 'function') {
+        await createAnotherCallback({ courseId: targetCourseId, origin: targetOrigin });
+      } else if (root?.coursesManager?.startProjectCreation) {
+        root.coursesManager.startProjectCreation(targetCourseId, null);
       }
     }
 
@@ -1360,6 +1413,9 @@
           case 'reveal-file':
             void handleRevealFile();
             break;
+          case 'create-another':
+            void handleCreateAnother();
+            break;
           case 'confirm-item-evidence':
             void handleConfirmItemEvidence();
             break;
@@ -1383,6 +1439,7 @@
       if (prevEphemeral.length > 0) void releaseEphemeralDocs(prevEphemeral);
       contextToken++;
       if (typeof options.onBack === 'function') backCallback = options.onBack;
+      createAnotherCallback = typeof options.onCreateAnother === 'function' ? options.onCreateAnother : onCreateAnother;
       openSourceCallback = typeof options.onOpenSource === 'function' ? options.onOpenSource : onOpenSource;
       activeDocIdsCallback = typeof options.getActiveDocumentIds === 'function' ? options.getActiveDocumentIds : getActiveDocumentIds;
       state = State.createEditorState({

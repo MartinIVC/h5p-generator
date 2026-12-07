@@ -514,6 +514,7 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
         return {
           status: 'ok',
           fileName: path.basename(filePath),
+          folderName: path.basename(path.dirname(filePath)) || '',
           fileSaved: true,
           projectSaved,
           projectId,
@@ -523,7 +524,7 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       }
 
       sendNativeNotification(event, NATIVE_NOTIFICATIONS.SAVE_COMPLETE);
-      return { status: 'ok', fileName: path.basename(filePath), fileSaved: true, projectSaved, projectId };
+      return { status: 'ok', fileName: path.basename(filePath), folderName: path.basename(path.dirname(filePath)) || '', fileSaved: true, projectSaved, projectId };
     } catch { return fail('SAVE_FAILED'); }
     finally { session.busy = false; }
   }
