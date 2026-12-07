@@ -218,16 +218,22 @@ test('H5P-37 CA-4/CA-5: canales IPC rechazan referencias inválidas y permiten s
   assert.equal(reassigned.activity.items[0].evidenceStatus, 'linked');
   assert.deepEqual(reassigned.evidenceWarnings, []);
 
-  // 2. Formato no-MVP (Flashcards) devuelve trazabilidad de solo lectura en Paso 2 y empaqueta .h5p limpio
+  // 2. Formato expandido (Flashcards, H5P-46) ahora entra al editor Paso 3 con trazabilidad editable completa
+  const fcDraft = storage.saveDraft({ courseId: 'unassigned', activityType: 'flashcards', questionCount: 1 });
+  const fcOpened = await handlers.get('h5p:open-editor')({ sender }, { draftId: fcDraft.id });
+  assert.equal(fcOpened.status, 'ok');
+
   const fcGen = await handlers.get('h5p:generate')({ sender }, {
     documentIds: [docId],
     activityType: 'flashcards',
     questionCount: 1,
-    instructions: ''
+    instructions: '',
+    sessionId: fcOpened.sessionId
   });
   assert.equal(fcGen.status, 'ok');
-  assert.equal(fcGen.kind, 'package');
-  assert.equal(fcGen.traceability.itemEvidence.length, 1);
-  assert.deepEqual(fcGen.traceability.itemEvidence[0].evidenceIds, ['E1']);
-  assert.equal(fcGen.traceability.itemEvidence[0].fragments[0].section, 'Tema A');
+  assert.equal(fcGen.kind, 'editable');
+  assert.equal(fcGen.activity.evidence.fragments[0].section, 'Tema A');
+  assert.deepEqual(fcGen.activity.items[0].evidenceIds, ['E1']);
+  assert.equal(fcGen.activity.items[0].evidenceStatus, 'linked');
+  assert.deepEqual(fcGen.evidenceWarnings, []);
 });

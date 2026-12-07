@@ -5,6 +5,21 @@ const { EVIDENCE_ID_PATTERN, MAX_EVIDENCE_PER_ITEM } = require('./evidence');
 
 const EDITABLE_TEXT_LIMITS = Object.freeze({ question: 2000, option: 1000, feedback: 2000 });
 
+const ACTIVITY_FIELD_LIMITS = Object.freeze({
+  questionset: Object.freeze({ question: 2000, option: 1000, feedback: 2000 }),
+  multichoice: Object.freeze({ question: 2000, option: 1000, feedback: 2000 }),
+  truefalse: Object.freeze({ statement: 2000, feedbackOnCorrect: 2000, feedbackOnIncorrect: 2000 }),
+  singlechoiceset: Object.freeze({ question: 2000, option: 1000 }),
+  blanks: Object.freeze({ textBefore: 1000, answer: 120, textAfter: 1000, tip: 240 }),
+  dragtext: Object.freeze({ textBefore: 1000, word: 80, textAfter: 1000, tip: 200 }),
+  summary: Object.freeze({ correctStatement: 600, distractor: 600, tip: 240 }),
+  sortparagraphs: Object.freeze({ paragraph: 1000 }),
+  crossword: Object.freeze({ clue: 300, wordDraft: 64, wordMin: 3, wordMax: 18 }),
+  findthewords: Object.freeze({ wordDraft: 64, wordMin: 3, wordMax: 18 }),
+  accordion: Object.freeze({ title: 160, explanation: 2000 }),
+  flashcards: Object.freeze({ question: 600, answer: 200, tip: 300 })
+});
+
 function optionTextKey(value) {
   return value.trim().toLocaleLowerCase('es');
 }
@@ -149,6 +164,44 @@ function canPlaceCrosswordGrid(words) {
   };
 
   return solve(remaining);
+}
+
+function findDisconnectedWordIndices(words) {
+  if (!Array.isArray(words) || words.length < 2) return [];
+  const charSets = words.map(word => new Set(typeof word === 'string' ? word : ''));
+  const components = [];
+  const visited = new Set();
+
+  for (let start = 0; start < words.length; start++) {
+    if (visited.has(start)) continue;
+    const comp = [start];
+    visited.add(start);
+    const queue = [start];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      for (let next = 0; next < words.length; next++) {
+        if (visited.has(next)) continue;
+        for (const ch of charSets[current]) {
+          if (charSets[next].has(ch)) {
+            visited.add(next);
+            comp.push(next);
+            queue.push(next);
+            break;
+          }
+        }
+      }
+    }
+    components.push(comp);
+  }
+
+  if (components.length === 1) return [];
+  components.sort((a, b) => b.length - a.length || a[0] - b[0]);
+  const mainSet = new Set(components[0]);
+  const disconnected = [];
+  for (let i = 0; i < words.length; i++) {
+    if (!mainSet.has(i)) disconnected.push(i);
+  }
+  return disconnected;
 }
 
 function areWordsConnected(words) {
@@ -450,12 +503,149 @@ function validateActivityItemsWithEvidence(activityType, value, count, validEvid
   return { items: validatedItems, evidenceByIndex };
 }
 
+function extractSingleEvidenceIds(rawItem, validEvidenceIds) {
+  if (!validEvidenceIds) {
+    return { item: rawItem, evidenceIds: null };
+  }
+  const validSet = validEvidenceIds instanceof Set
+    ? validEvidenceIds
+    : new Set(Array.isArray(validEvidenceIds) ? validEvidenceIds : []);
+  if (validSet.size === 0) throw invalidResponse('INVALID_EVIDENCE');
+  if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) throw invalidResponse('STRUCTURE');
+  if (!Object.hasOwn(rawItem, 'evidenciaIds') || !Array.isArray(rawItem.evidenciaIds) ||
+      rawItem.evidenciaIds.length < 1 || rawItem.evidenciaIds.length > MAX_EVIDENCE_PER_ITEM) {
+    throw invalidResponse('INVALID_EVIDENCE');
+  }
+  const normalizedIds = [];
+  const seen = new Set();
+  for (const entry of rawItem.evidenciaIds) {
+    if (typeof entry !== 'string') throw invalidResponse('INVALID_EVIDENCE');
+    const id = entry.trim();
+    if (!EVIDENCE_ID_PATTERN.test(id) || !validSet.has(id)) {
+      throw invalidResponse('INVALID_EVIDENCE');
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      normalizedIds.push(id);
+    }
+  }
+  if (normalizedIds.length === 0) throw invalidResponse('INVALID_EVIDENCE');
+  const rest = { ...rawItem };
+  delete rest.evidenciaIds;
+  return { item: rest, evidenceIds: normalizedIds };
+}
+
+function validateSingleRawItemShape(canonical, rawItem, normalizeOptionPrefixes) {
+  switch (canonical) {
+    case 'questionset':
+    case 'multichoice':
+      return checkQuestions([rawItem], 1, normalizeOptionPrefixes)[0];
+    case 'truefalse':
+    case 'singlechoiceset':
+    case 'blanks':
+    case 'dragtext':
+    case 'summary':
+    case 'accordion':
+    case 'flashcards':
+      return checkActivityItems(canonical, [rawItem], 1, normalizeOptionPrefixes)[0];
+    case 'sortparagraphs': {
+      if (!isPlainObjectWithOnlyKeys(rawItem, ['parrafo'])) throw invalidResponse('STRUCTURE');
+      if (!isNonEmptyBoundedString(rawItem.parrafo, 1000)) throw invalidResponse('ITEM_FIELD');
+      return { parrafo: rawItem.parrafo.trim() };
+    }
+    case 'crossword': {
+      if (!isPlainObjectWithOnlyKeys(rawItem, ['pista', 'palabra'])) throw invalidResponse('STRUCTURE');
+      if (!isNonEmptyBoundedString(rawItem.pista, 300)) throw invalidResponse('ITEM_FIELD');
+      const palabra = normalizeSpanishWord(rawItem.palabra, { uppercase: true });
+      if (!palabra) throw invalidResponse('WORD_FORMAT');
+      return { pista: rawItem.pista.trim(), palabra };
+    }
+    case 'findthewords': {
+      if (!isPlainObjectWithOnlyKeys(rawItem, ['palabra'])) throw invalidResponse('STRUCTURE');
+      const palabra = normalizeSpanishWord(rawItem.palabra, { uppercase: false });
+      if (!palabra) throw invalidResponse('WORD_FORMAT');
+      return { palabra };
+    }
+    default:
+      throw invalidResponse('STRUCTURE');
+  }
+}
+
+/**
+ * Valida un único elemento regenerado contra el esquema del formato y las restricciones
+ * cruzadas respecto a los demás elementos de la actividad (unicidad y conectividad).
+ */
+function validateSingleRegeneratedItem(activityType, rawItem, existingOtherItems = [], {
+  normalizeOptionPrefixes = true,
+  validEvidenceIds = null
+} = {}) {
+  const canonical = resolveActivityType(activityType);
+  if (!canonical) throw invalidResponse('STRUCTURE');
+  const others = Array.isArray(existingOtherItems) ? existingOtherItems : [];
+  const { item: stripped, evidenceIds } = extractSingleEvidenceIds(rawItem, validEvidenceIds);
+  const normalized = validateSingleRawItemShape(canonical, stripped, normalizeOptionPrefixes);
+
+  switch (canonical) {
+    case 'sortparagraphs': {
+      const key = normalized.parrafo.toLocaleLowerCase('es');
+      if (others.some(other => typeof other?.parrafo === 'string' && other.parrafo.trim().toLocaleLowerCase('es') === key)) {
+        throw invalidResponse('DUPLICATE_ITEMS');
+      }
+      break;
+    }
+    case 'crossword': {
+      const otherWords = others
+        .map(other => normalizeSpanishWord(other?.palabra, { uppercase: true }))
+        .filter(Boolean);
+      if (otherWords.includes(normalized.palabra)) {
+        throw invalidResponse('DUPLICATE_ITEMS');
+      }
+      if (otherWords.length >= 1 && !areWordsConnected([...otherWords, normalized.palabra])) {
+        throw invalidResponse('DISCONNECTED_WORDS');
+      }
+      break;
+    }
+    case 'findthewords': {
+      const otherWords = others
+        .map(other => normalizeSpanishWord(other?.palabra, { uppercase: false }))
+        .filter(Boolean);
+      if (otherWords.includes(normalized.palabra)) {
+        throw invalidResponse('DUPLICATE_ITEMS');
+      }
+      break;
+    }
+    case 'accordion': {
+      const key = normalized.titulo.toLocaleLowerCase('es');
+      if (others.some(other => typeof other?.titulo === 'string' && other.titulo.trim().toLocaleLowerCase('es') === key)) {
+        throw invalidResponse('DUPLICATE_ITEMS');
+      }
+      break;
+    }
+    case 'flashcards': {
+      const key = normalized.pregunta.toLocaleLowerCase('es');
+      if (others.some(other => typeof other?.pregunta === 'string' && other.pregunta.trim().toLocaleLowerCase('es') === key)) {
+        throw invalidResponse('DUPLICATE_ITEMS');
+      }
+      break;
+    }
+    default:
+      break;
+  }
+
+  return evidenceIds ? { ...normalized, evidenciaIds: evidenceIds } : normalized;
+}
+
 module.exports = {
   EDITABLE_TEXT_LIMITS,
+  ACTIVITY_FIELD_LIMITS,
   invalidResponse,
   optionTextKey,
+  normalizeSpanishWord,
+  areWordsConnected,
+  findDisconnectedWordIndices,
   validateQuestions,
   validateActivityItems,
   validateReviewedActivityItems,
-  validateActivityItemsWithEvidence
+  validateActivityItemsWithEvidence,
+  validateSingleRegeneratedItem
 };

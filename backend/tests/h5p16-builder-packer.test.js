@@ -386,16 +386,27 @@ test('H5P-16: flujo IPC h5pGeneration soporta nuevos formatos, propaga title a h
   const projects = [];
 
   let receivedActivityType = null;
+  const { createH5PEditor } = require('../../frontend/ipc/h5pEditor');
+  const drafts = [{ id: 'draft-cw-1', courseId: 'inf421', files: [] }];
+  const editorial = new Map();
+  const storage = {
+    getApiKey: () => 'clave-sintetica',
+    getCourseById: () => ({ id: 'inf421' }),
+    getDrafts: () => drafts.map(d => ({ ...d })),
+    getEditorialDraft: id => editorial.get(id) || null,
+    saveEditorialDraft: (id, payload) => { editorial.set(id, structuredClone(payload)); return true; },
+    deleteDraft: () => true,
+    saveProject: project => { projects.push(project); return { id: 'p-1', ...project }; },
+    saveExportedProject: project => { projects.push(project); return { id: 'p-1', ...project }; }
+  };
+  const editor = createH5PEditor({ storage });
   const generation = createH5PGeneration({
     inspection: { getDocument: (s, id) => (s === owner && id === documentId ? doc : undefined) },
-    storage: {
-      getApiKey: () => 'clave-sintetica',
-      getCourseById: () => ({ id: 'inf421' }),
-      saveProject: project => { projects.push(project); }
-    },
+    storage,
     dialog: { showSaveDialog: async () => ({ canceled: false, filePath: destination }) },
     BrowserWindow: { fromWebContents: () => ({}) },
     app: { getPath: () => dir },
+    editor,
     generate: async (_source, _key, _instructions, _count, options) => {
       receivedActivityType = options.activityType;
       return SAMPLE_ITEMS_BY_TYPE[options.activityType];
@@ -410,20 +421,30 @@ test('H5P-16: flujo IPC h5pGeneration soporta nuevos formatos, propaga title a h
     documentIds: [documentId], activityType: 'truefalse', questionCount: 2, instructions: ''
   }, { sender: owner })).code, 'UNSUPPORTED_TYPE');
 
-  // Generación exitosa de crucigrama con título personalizado
+  // Generación exitosa de crucigrama con título personalizado (ahora editable en Paso 3, H5P-46)
+  const opened = await editor.openEditor({ draftId: 'draft-cw-1' }, { sender: owner });
+  assert.equal(opened.status, 'ok');
   const generated = await generation.generateH5P({
     documentIds: [documentId],
     activityType: 'crossword',
     questionCount: 3,
     instructions: 'Vocabulario técnico',
-    title: 'Crucigrama Unidad 2'
+    title: 'Crucigrama Unidad 2',
+    sessionId: opened.sessionId
   }, { sender: owner });
   assert.equal(generated.status, 'ok');
+  assert.equal(generated.kind, 'editable');
   assert.equal(generated.questionCount, 3);
   assert.equal(receivedActivityType, 'crossword');
 
+  const prepared = await generation.prepareReviewed({
+    sessionId: opened.sessionId,
+    expectedRevision: generated.activity.revision
+  }, { sender: owner });
+  assert.equal(prepared.status, 'ok');
+
   const saved = await generation.saveH5PFile({
-    packageId: generated.packageId,
+    packageId: prepared.packageId,
     suggestedName: 'crucigrama-inf421',
     courseId: 'inf421'
   }, { sender: owner });

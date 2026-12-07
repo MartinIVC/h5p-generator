@@ -4,15 +4,17 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { Worker } = require('node:worker_threads');
-const { generateQuestionsFromChunk, MAX_SOURCE_CHARS, MAX_EVIDENCE_CONTEXT_CHARS, RESPONSE_REASONS } = require('../../backend/llmClient');
+const { generateQuestionsFromChunk, regenerateSingleActivityItem, MAX_SOURCE_CHARS, MAX_EVIDENCE_CONTEXT_CHARS, RESPONSE_REASONS } = require('../../backend/llmClient');
+const { normalizeSpanishWord } = require('../../backend/activityValidation');
 const { ACTIVITY_SPECS, resolveActivityType, isValidActivityCount } = require('../../backend/prompts');
 const { writeH5PFile } = require('../../backend/h5pPacker');
 const { buildReadOnlyTraceability } = require('../../backend/evidence');
 const { RAG_LIMITS, computeTotalRawChars, selectContextForGeneration } = require('../../backend/rag/contextSelector');
-const { createEditableActivity, toPackageItems } = require('../../backend/editor/editableActivity');
+const { EDITABLE_ACTIVITY_TYPES, getFormatAdapter } = require('../../backend/editor/formatAdapters');
+const { createEditableActivity, createEditableItemFromGenerated, toPackageItems } = require('../../backend/editor/editableActivity');
 const { confirmActivityReview } = require('../../backend/editor/activityEdits');
 
-const EDITABLE_TYPES = new Set(['questionset', 'multichoice', 'truefalse']);
+const EDITABLE_TYPES = new Set(EDITABLE_ACTIVITY_TYPES);
 
 const messages = {
   DOCUMENT_NOT_FOUND: 'Los documentos ya no están disponibles. Vuelve a seleccionarlos.',
@@ -44,7 +46,10 @@ const messages = {
   REVISION_CONFLICT: 'La actividad cambió desde tu última lectura. Actualiza antes de continuar.',
   INVALID_CONTENT: 'La actividad tiene campos pendientes o con errores. Corrige los errores antes de exportar.',
   DRAFT_NOT_FOUND: 'El borrador solicitado ya no está disponible.',
-  EDITORIAL_TOO_LARGE: 'El contenido de la actividad supera el tamaño máximo permitido.'
+  EDITORIAL_TOO_LARGE: 'El contenido de la actividad supera el tamaño máximo permitido.',
+  ITEM_NOT_FOUND: 'El elemento que intentas regenerar ya no existe.',
+  PROPOSAL_NOT_FOUND: 'La propuesta de regeneración ya no está vigente. Solicita una nueva si lo necesitas.',
+  OTHER_ITEMS_INVALID: 'Corrige primero las palabras inválidas de los otros elementos del crucigrama antes de regenerar este elemento.'
 };
 const fail = code => ({ status: 'error', code, message: messages[code] });
 
@@ -75,7 +80,7 @@ const NATIVE_NOTIFICATIONS = {
   SAVE_COMPLETE: 'Archivo H5P guardado.'
 };
 
-function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, generate = generateQuestionsFromChunk, WorkerClass = Worker, RagWorkerClass = Worker, ragOptions = null, fileSystem = fs, notify = () => {}, editor = null }) {
+function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, generate = generateQuestionsFromChunk, regenerateSingleItem = regenerateSingleActivityItem, WorkerClass = Worker, RagWorkerClass = Worker, ragOptions = null, fileSystem = fs, notify = () => {}, editor = null }) {
   const sessions = new WeakMap();
   editor?.onSessionInvalidated?.((editorSession, reason) => {
     const winSession = sessions.get(editorSession.sender);
@@ -268,10 +273,13 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
           sessionId: saved.sessionId,
           draftId: saved.draftId,
           courseId: saved.courseId,
+          limits: saved.limits,
+          formatLimits: saved.formatLimits,
           activity: saved.activity,
           issues: saved.issues,
           evidenceWarnings: saved.evidenceWarnings,
           source: saved.source,
+          sourceFiles: saved.sourceFiles,
           questionCount: saved.activity.items.length,
           contextSummary
         };
@@ -519,6 +527,158 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
     } catch { return fail('SAVE_FAILED'); }
     finally { session.busy = false; }
   }
-  return { generateH5P, prepareReviewed, cancelGeneration, saveH5PFile };
+  async function regenerateItem(request, event) {
+    const sender = event.sender;
+    const session = sessionFor(sender);
+    if (session.busy) return fail('BUSY');
+    const editorSession = editor?.getSession?.(sender, request.sessionId);
+    if (!editorSession) return fail('SESSION_NOT_FOUND');
+    if (editorSession.busy) return fail('BUSY');
+    if (!editorSession.activity || !editorSession.source) return fail('NO_EDITABLE_CONTENT');
+    if (editorSession.activity.revision !== request.expectedRevision) {
+      return { ...fail('REVISION_CONFLICT'), revision: editorSession.activity.revision };
+    }
+
+    const activity = editorSession.activity;
+    const itemIndex = activity.items.findIndex(item => item.id === request.itemId);
+    if (itemIndex < 0) return fail('ITEM_NOT_FOUND');
+
+    const adapter = getFormatAdapter(activity.activityType);
+    const otherEditableItems = activity.items.filter((_, idx) => idx !== itemIndex);
+    if (activity.activityType === 'crossword') {
+      const invalidOther = otherEditableItems.some(entry => !normalizeSpanishWord(entry.word, { uppercase: true }));
+      if (invalidOther) return fail('OTHER_ITEMS_INVALID');
+    }
+
+    const documents = request.documentIds.map(id => inspection.getDocument(sender, id));
+    if (documents.some(doc => !doc)) return fail('DOCUMENT_NOT_FOUND');
+
+    const baseInstructions = typeof editorSession.source.instructions === 'string' ? editorSession.source.instructions : '';
+    const itemInstructions = typeof request.itemInstructions === 'string' ? request.itemInstructions.trim() : '';
+    const combinedQueryInstructions = [baseInstructions, itemInstructions].filter(Boolean).join('\n');
+
+    session.busy = true;
+    editor.setSessionBusy(sender, request.sessionId, true);
+    const requestAbort = new AbortController();
+    session.requestAbort = requestAbort;
+    try {
+      let key;
+      try { key = storage.getApiKey(); } catch { return fail('SECURE_STORAGE_UNAVAILABLE'); }
+      if (!key) return fail('MISSING_KEY');
+
+      const preparedContext = prepareContextSelection(documents, {
+        instructions: combinedQueryInstructions,
+        contextMode: request.contextMode === 'global-stratified' ? 'global-stratified' : 'auto'
+      });
+      const selection = preparedContext.useWorker
+        ? await runContextSelectionWorker(preparedContext.serializedDocs, preparedContext.options, session)
+        : selectContextForGeneration(preparedContext.serializedDocs, preparedContext.options);
+
+      if (requestAbort.signal.aborted && !session.closed) return fail('GENERATION_CANCELLED');
+      if (session.closed || sender.isDestroyed() || request.documentIds.some((id, i) => inspection.getDocument(sender, id) !== documents[i])) {
+        return fail('DOCUMENT_NOT_FOUND');
+      }
+      if (selection?.status === 'insufficient_match') {
+        return { ...fail('NO_RELEVANT_CONTEXT'), contextSummary: selection.summary || null };
+      }
+      if (selection?.status !== 'ok' || !selection.evidenceBuild) {
+        return fail('GENERATION_FAILED');
+      }
+
+      const evidenceBuild = selection.evidenceBuild;
+      if (evidenceBuild.rawChars > MAX_SOURCE_CHARS || evidenceBuild.formattedContext.length > MAX_EVIDENCE_CONTEXT_CHARS) {
+        return fail('SOURCE_TOO_LARGE');
+      }
+
+      const currentItemSummary = adapter.summarizeForPrompt(activity.items[itemIndex]);
+      const otherItemsSummary = otherEditableItems.map(entry => adapter.summarizeForPrompt(entry));
+
+      const regenerated = await regenerateSingleItem(activity.activityType, evidenceBuild.formattedContext, key, {
+        instructions: baseInstructions,
+        itemInstructions,
+        totalCount: activity.items.length,
+        itemIndex,
+        currentItem: currentItemSummary,
+        otherItems: otherItemsSummary
+      }, {
+        signal: AbortSignal.any([session.abort.signal, requestAbort.signal]),
+        validEvidenceIds: evidenceBuild.validIds,
+        contextMode: selection.mode
+      });
+
+      if (requestAbort.signal.aborted && !session.closed) return fail('GENERATION_CANCELLED');
+      if (session.closed || sender.isDestroyed() || request.documentIds.some((id, i) => inspection.getDocument(sender, id) !== documents[i])) {
+        return fail('DOCUMENT_NOT_FOUND');
+      }
+      const currentEditor = editor.getSession(sender, request.sessionId);
+      if (!currentEditor || !currentEditor.activity) return fail('SESSION_NOT_FOUND');
+      if (currentEditor.activity.revision !== request.expectedRevision) {
+        return { ...fail('REVISION_CONFLICT'), revision: currentEditor.activity.revision };
+      }
+
+      const incomingEvidenceIds = Array.isArray(regenerated?.evidenciaIds) ? [...regenerated.evidenciaIds] : [];
+      let proposedItem;
+      try {
+        proposedItem = createEditableItemFromGenerated(activity.activityType, regenerated, {
+          preserveId: request.itemId
+        });
+      } catch {
+        return fail('INVALID_RESPONSE');
+      }
+
+      const proposalId = randomUUID();
+      const pending = {
+        proposalId,
+        itemId: request.itemId,
+        baseRevision: currentEditor.activity.revision,
+        proposedItem,
+        incomingEvidence: evidenceBuild.evidence,
+        incomingEvidenceIds,
+        createdAt: Date.now()
+      };
+      const storedPending = editor.setPendingRegeneration(sender, request.sessionId, pending);
+      if (storedPending.status !== 'ok') return storedPending;
+
+      const fragById = new Map(evidenceBuild.evidence.fragments.map(frag => [frag.id, frag]));
+      const proposedEvidence = incomingEvidenceIds.map(id => fragById.get(id)).filter(Boolean);
+
+      return {
+        status: 'ok',
+        proposalId,
+        sessionId: currentEditor.id,
+        itemId: request.itemId,
+        baseRevision: currentEditor.activity.revision,
+        currentItem: structuredClone(currentEditor.activity.items[itemIndex]),
+        proposedItem: structuredClone(proposedItem),
+        proposedEvidence,
+        contextSummary: selection.summary || null
+      };
+    } catch (error) {
+      if (requestAbort.signal.aborted && !session.closed) return fail('GENERATION_CANCELLED');
+      const code = ['API_KEY_INVALID', 'API_ACCESS_DENIED', 'MODEL_UNAVAILABLE', 'QUOTA', 'INVALID_RESPONSE', 'NETWORK_ERROR', 'SERVICE_UNAVAILABLE', 'API_REQUEST_FAILED', 'GENERATION_TIMEOUT', 'GENERATION_CANCELLED'].includes(error?.message)
+        ? error.message
+        : 'GENERATION_FAILED';
+      if (code === 'INVALID_RESPONSE' && Object.hasOwn(RESPONSE_REASONS, error.reason)) {
+        return { ...fail(code), reason: error.reason, message: `No se pudo validar la propuesta regenerada. ${RESPONSE_REASONS[error.reason]}` };
+      }
+      return fail(code);
+    } finally {
+      editor?.setSessionBusy?.(sender, request.sessionId, false);
+      if (session.requestAbort === requestAbort) session.requestAbort = null;
+      session.busy = false;
+    }
+  }
+  async function resolveRegeneration(request, event) {
+    const sender = event.sender;
+    const session = sessionFor(sender);
+    if (session.busy) return fail('BUSY');
+    if (!editor?.resolvePendingRegeneration) return fail('SESSION_NOT_FOUND');
+    return editor.resolvePendingRegeneration(sender, request.sessionId, {
+      proposalId: request.proposalId,
+      decision: request.decision,
+      expectedRevision: request.expectedRevision
+    });
+  }
+  return { generateH5P, prepareReviewed, cancelGeneration, saveH5PFile, regenerateItem, resolveRegeneration };
 }
 module.exports = { createH5PGeneration };

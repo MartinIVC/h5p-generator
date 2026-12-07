@@ -102,8 +102,8 @@ test('TrueFalse conserva false y las dos retroalimentaciones en la proyección y
   assert.equal(content.behaviour.feedbackOnWrong, generated[0].retroalimentacionIncorrecta);
 });
 
-test('los adaptadores rechazan formatos sin editor, cardinalidad inválida y referencias rotas', () => {
-  assert.throws(() => createEditableActivity({ activityType: 'singlechoiceset', items: [] }), {
+test('los adaptadores rechazan formatos desconocidos, cardinalidad inválida y referencias rotas', () => {
+  assert.throws(() => createEditableActivity({ activityType: 'unknown-format', items: [] }), {
     message: 'UNSUPPORTED_ACTIVITY_TYPE'
   });
   assert.throws(() => createEditableActivity({ activityType: 'multichoice', items: [choice, secondChoice] }), {

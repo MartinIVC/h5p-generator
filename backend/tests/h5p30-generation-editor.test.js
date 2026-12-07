@@ -246,22 +246,9 @@ test('cancelar o fallar una regeneración conserva el borrador editorial previo'
   assert.equal(stillWorks.activity.title, 'Conservado tras cancelar');
 });
 
-test('los nueve formatos restantes continúan devolviendo kind package y rechazan sessionId', async t => {
+test('H5P-46: los nueve formatos expandidos ahora devuelven kind editable con sessionId y rechazan generarse sin sesión', async t => {
   const { storage, editor, owner, generation } = setup(t);
-  const draft = storage.saveDraft({ courseId: 'unassigned', activityType: 'questionset', questionCount: 2 });
-  const opened = await editor.openEditor({ draftId: draft.id }, { sender: owner });
 
-  // Un formato no-MVP no acepta sessionId
-  const rejected = await generation.generateH5P({
-    documentIds: [DOC_ID],
-    activityType: 'flashcards',
-    questionCount: 2,
-    instructions: '',
-    sessionId: opened.sessionId
-  }, { sender: owner });
-  assert.equal(rejected.code, 'UNSUPPORTED_TYPE');
-
-  // Los nueve formatos no-MVP siguen devolviendo kind: 'package'
   const nineFormats = [
     ['singlechoiceset', 2],
     ['blanks', 2],
@@ -274,16 +261,31 @@ test('los nueve formatos restantes continúan devolviendo kind package y rechaza
     ['flashcards', 2]
   ];
   for (const [activityType, questionCount] of nineFormats) {
-    const res = await generation.generateH5P({
+    // Sin sesión editorial deben rechazarse con EDITOR_SESSION_REQUIRED
+    const withoutSession = await generation.generateH5P({
       documentIds: [DOC_ID],
       activityType,
       questionCount,
       instructions: ''
     }, { sender: owner });
+    assert.equal(withoutSession.status, 'error', activityType);
+    assert.equal(withoutSession.code, 'EDITOR_SESSION_REQUIRED', activityType);
+
+    // Con sesión editorial deben generar contenido editable en Paso 3
+    const draft = storage.saveDraft({ courseId: 'unassigned', activityType, questionCount });
+    const opened = await editor.openEditor({ draftId: draft.id }, { sender: owner });
+    const res = await generation.generateH5P({
+      documentIds: [DOC_ID],
+      activityType,
+      questionCount,
+      instructions: '',
+      sessionId: opened.sessionId
+    }, { sender: owner });
     assert.equal(res.status, 'ok', activityType);
-    assert.equal(res.kind, 'package', activityType);
-    assert.ok(res.packageId, activityType);
-    assert.equal(res.questionCount, questionCount, activityType);
+    assert.equal(res.kind, 'editable', activityType);
+    assert.equal(res.activity.activityType, activityType);
+    assert.equal(res.activity.items.length, questionCount, activityType);
+    await editor.closeEditor({ sessionId: opened.sessionId }, { sender: owner });
   }
 });
 

@@ -8,7 +8,7 @@
 
   const DEFAULT_DEBOUNCE_MS = 350;
   const MAX_BATCH_SIZE = 64;
-  const STRUCTURAL_OPS = new Set(['addItem', 'removeItem', 'moveItem']);
+  const STRUCTURAL_OPS = new Set(['addItem', 'removeItem', 'moveItem', 'addDistractor', 'removeDistractor']);
 
   function coalesceKey(operation) {
     if (!operation || STRUCTURAL_OPS.has(operation.type)) return null;

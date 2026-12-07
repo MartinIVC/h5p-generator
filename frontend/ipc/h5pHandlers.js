@@ -1,6 +1,7 @@
 'use strict';
 
 const { createDocumentInspection } = require('./documentInspection');
+const { getAllEditableTextFieldNames } = require('../../backend/editor/formatAdapters');
 
 // Los límites se aplican antes de llamar a cualquier servicio o acceder al disco.
 const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
@@ -8,7 +9,7 @@ const EXTENSIONS = new Set(['pdf', 'txt', 'md', 'csv', 'docx', 'doc', 'xlsx', 'x
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVIDENCE_ID = /^E[1-9]\d{0,3}$/;
 const CONTEXT_MODES = new Set(['auto', 'global-stratified']);
-const EDITOR_ITEM_TEXT_FIELDS = new Set(['question', 'feedback', 'statement', 'feedbackOnCorrect', 'feedbackOnIncorrect']);
+const EDITOR_ITEM_TEXT_FIELDS = getAllEditableTextFieldNames();
 
 const errors = {
   INVALID_SENDER: 'La solicitud no proviene de la ventana de la aplicación.',
@@ -109,6 +110,13 @@ function validEditorOperation(op) {
       return objectWithKeys(op, ['type', 'itemId', 'value']) &&
         typeof op.itemId === 'string' && UUID.test(op.itemId) &&
         (op.value === null || typeof op.value === 'boolean');
+    case 'addDistractor':
+      return objectWithKeys(op, ['type', 'itemId']) &&
+        typeof op.itemId === 'string' && UUID.test(op.itemId);
+    case 'removeDistractor':
+      return objectWithKeys(op, ['type', 'itemId', 'optionId']) &&
+        typeof op.itemId === 'string' && UUID.test(op.itemId) &&
+        typeof op.optionId === 'string' && UUID.test(op.optionId);
     case 'markItemReviewed':
       return objectWithKeys(op, ['type', 'itemId', 'reviewed']) &&
         typeof op.itemId === 'string' && UUID.test(op.itemId) &&
@@ -146,6 +154,31 @@ function validPrepareReviewed(value) {
     Number.isSafeInteger(value.expectedRevision) && value.expectedRevision >= 1;
 }
 
+function validRegenerateItem(value) {
+  if (!objectWithKeys(value, ['sessionId', 'expectedRevision', 'itemId', 'documentIds'], ['itemInstructions', 'contextMode'])) return false;
+  return typeof value.sessionId === 'string' && UUID.test(value.sessionId) &&
+    Number.isSafeInteger(value.expectedRevision) && value.expectedRevision >= 1 &&
+    typeof value.itemId === 'string' && UUID.test(value.itemId) &&
+    Array.isArray(value.documentIds) && value.documentIds.length > 0 && value.documentIds.length <= 20 &&
+    value.documentIds.every(id => typeof id === 'string' && UUID.test(id)) &&
+    new Set(value.documentIds).size === value.documentIds.length &&
+    (value.itemInstructions === undefined || (typeof value.itemInstructions === 'string' && value.itemInstructions.length <= 500 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value.itemInstructions))) &&
+    (value.contextMode === undefined || (typeof value.contextMode === 'string' && CONTEXT_MODES.has(value.contextMode)));
+}
+
+function validResolveRegeneration(value) {
+  if (!objectWithKeys(value, ['sessionId', 'proposalId', 'decision'], ['expectedRevision'])) return false;
+  if (typeof value.sessionId !== 'string' || !UUID.test(value.sessionId)) return false;
+  if (typeof value.proposalId !== 'string' || !UUID.test(value.proposalId)) return false;
+  if (value.decision === 'reject') {
+    return value.expectedRevision === undefined || (Number.isSafeInteger(value.expectedRevision) && value.expectedRevision >= 1);
+  }
+  if (value.decision === 'accept') {
+    return Number.isSafeInteger(value.expectedRevision) && value.expectedRevision >= 1;
+  }
+  return false;
+}
+
 // Un único límite de errores para los nuevos canales. Nunca serializa excepciones.
 function handler(isTrustedSender, validate, operation) {
   return async (event, request) => {
@@ -171,6 +204,8 @@ function registerH5PIpcHandlers(ipcMain, isTrustedSender, inspection = createDoc
   ipcMain.handle('h5p:update-editor', handler(isTrustedSender, validUpdateEditor, editor.updateEditor || unavailable));
   ipcMain.handle('h5p:close-editor', handler(isTrustedSender, validCloseEditor, editor.closeEditor || unavailable));
   ipcMain.handle('h5p:prepare-reviewed', handler(isTrustedSender, validPrepareReviewed, generation.prepareReviewed || unavailable));
+  ipcMain.handle('h5p:regenerate-item', handler(isTrustedSender, validRegenerateItem, generation.regenerateItem || unavailable));
+  ipcMain.handle('h5p:resolve-regeneration', handler(isTrustedSender, validResolveRegeneration, generation.resolveRegeneration || unavailable));
   return inspection;
 }
 

@@ -1,9 +1,15 @@
 /**
  * frontend/js/editor/editorState.js
- * Estado puro del editor en el renderer y utilidades de validación/navegación local.
+ * Estado puro del editor en el renderer y utilidades de validación/navegación local para los 12 formatos (H5P-30 + H5P-37 + H5P-46).
  */
 (function (root) {
   'use strict';
+
+  function getAdaptersApi() {
+    if (root && root.H5PEditorAdapters) return root.H5PEditorAdapters;
+    if (typeof require === 'function') return require('./editorAdapters');
+    throw new Error('H5PEditorAdapters no está cargado.');
+  }
 
   const DEFAULT_LIMITS = Object.freeze({
     title: 180,
@@ -15,15 +21,26 @@
   const ACTIVITY_TYPE_LABELS = Object.freeze({
     questionset: 'Cuestionario (H5P.QuestionSet)',
     multichoice: 'Opción Múltiple (H5P.MultiChoice)',
-    truefalse: 'Verdadero o Falso (H5P.TrueFalse)'
+    truefalse: 'Verdadero o Falso (H5P.TrueFalse)',
+    singlechoiceset: 'Selección única rápida (H5P.SingleChoiceSet)',
+    blanks: 'Rellenar los espacios (H5P.Blanks)',
+    dragtext: 'Arrastrar las palabras (H5P.DragText)',
+    summary: 'Resumen interactivo (H5P.Summary)',
+    sortparagraphs: 'Ordenar los párrafos (H5P.SortParagraphs)',
+    crossword: 'Crucigrama (H5P.Crossword)',
+    findthewords: 'Sopa de letras (H5P.FindTheWords)',
+    accordion: 'Acordeón de conceptos (H5P.Accordion)',
+    flashcards: 'Tarjetas didácticas (H5P.Flashcards)'
   });
 
   const ISSUE_MESSAGES = Object.freeze({
     title: {
-      REQUIRED: 'Escribe un título para la actividad.'
+      REQUIRED: 'Escribe un título para la actividad.',
+      DUPLICATE_ITEM: 'Este título de panel está repetido. Usa un título distinto.'
     },
     question: {
-      REQUIRED: 'Escribe el enunciado de la pregunta.'
+      REQUIRED: 'Escribe el enunciado de la pregunta.',
+      DUPLICATE_ITEM: 'Esta pregunta está repetida en otro elemento. Redacta una distinta.'
     },
     statement: {
       REQUIRED: 'Escribe la afirmación a evaluar.'
@@ -46,6 +63,41 @@
     },
     feedbackOnIncorrect: {
       REQUIRED: 'Escribe la retroalimentación cuando el estudiante se equivoca.'
+    },
+    textBefore: {
+      BLANK_CONTEXT_REQUIRED: 'Escribe texto antes o después del espacio para dar contexto al enunciado.',
+      FORBIDDEN_CHAR: 'Evita usar asteriscos (*) o saltos de línea en el texto del enunciado.'
+    },
+    textAfter: {
+      FORBIDDEN_CHAR: 'Evita usar asteriscos (*) o saltos de línea en el texto del enunciado.'
+    },
+    answer: {
+      REQUIRED: 'Escribe la respuesta esperada.',
+      FORBIDDEN_CHAR: 'Evita usar asteriscos (*), dos puntos (:), barras (/) o saltos de línea en la respuesta.'
+    },
+    word: {
+      REQUIRED: 'Escribe la palabra objetivo.',
+      FORBIDDEN_CHAR: 'Evita usar asteriscos (*), dos puntos (:), barras invertidas (\\) o saltos de línea.',
+      WORD_FORMAT: 'Usa una sola palabra de 3 a 18 letras españolas (A–Z y Ñ), sin espacios, números ni signos.',
+      DUPLICATE_ITEM: 'Esta palabra ya existe en otro elemento. Escribe una palabra distinta.',
+      DISCONNECTED_WORDS: 'Esta palabra no comparte letras suficientes para cruzarse en el crucigrama con las demás.'
+    },
+    tip: {
+      FORBIDDEN_CHAR: 'La pista contiene caracteres reservados (*, :, \\ o saltos de línea).'
+    },
+    correctStatement: {
+      REQUIRED: 'Escribe la afirmación correcta del bloque de resumen.',
+      DUPLICATE_OPTION: 'La afirmación correcta coincide con uno de los distractores.'
+    },
+    paragraph: {
+      REQUIRED: 'Escribe el texto de este párrafo.',
+      DUPLICATE_ITEM: 'Este párrafo está repetido en otra posición de la secuencia.'
+    },
+    clue: {
+      REQUIRED: 'Escribe una pista clara para esta palabra.'
+    },
+    explanation: {
+      REQUIRED: 'Escribe la explicación del panel.'
     }
   });
 
@@ -63,43 +115,103 @@
     return typeof value === 'string' ? value.trim().toLocaleLowerCase('es') : '';
   }
 
+  function normalizeUniqueKey(raw, mode, Adapters) {
+    if (typeof raw !== 'string') return '';
+    if (mode === 'wordUpper') return Adapters.normalizeSpanishWord(raw, { uppercase: true }) || '';
+    if (mode === 'wordLower') return Adapters.normalizeSpanishWord(raw, { uppercase: false }) || '';
+    return raw.trim().toLocaleLowerCase('es');
+  }
+
   function computeLocalIssues(activity) {
     if (!activity || !Array.isArray(activity.items)) return [];
+    const Adapters = getAdaptersApi();
+    const adapter = Adapters.getAdapter(activity.activityType);
     const issues = [];
     if (!normalizeEditableTitle(activity.title || '')) {
       issues.push({ field: 'title', code: 'REQUIRED' });
     }
-    const isTrueFalse = activity.activityType === 'truefalse';
+
     for (const item of activity.items) {
       const itemId = item.id;
-      if (isTrueFalse) {
-        if (!String(item.statement || '').trim()) issues.push({ itemId, field: 'statement', code: 'REQUIRED' });
-        if (!String(item.feedbackOnCorrect || '').trim()) issues.push({ itemId, field: 'feedbackOnCorrect', code: 'REQUIRED' });
-        if (!String(item.feedbackOnIncorrect || '').trim()) issues.push({ itemId, field: 'feedbackOnIncorrect', code: 'REQUIRED' });
-        if (item.isTrue === null || typeof item.isTrue !== 'boolean') {
-          issues.push({ itemId, field: 'isTrue', code: 'REQUIRED' });
+      for (const field of adapter.requiredFields) {
+        if (!String(item[field] || '').trim()) {
+          issues.push({ itemId, field, code: 'REQUIRED' });
         }
-        continue;
       }
+      for (const [field, pattern] of Object.entries(adapter.forbiddenPatterns || {})) {
+        const val = String(item[field] || '');
+        if (val && pattern.test(val)) {
+          issues.push({ itemId, field, code: 'FORBIDDEN_CHAR' });
+        }
+      }
+      if (adapter.booleanField && (item[adapter.booleanField] === null || typeof item[adapter.booleanField] !== 'boolean')) {
+        issues.push({ itemId, field: adapter.booleanField, code: 'REQUIRED' });
+      }
+      if (activity.activityType === 'blanks' || activity.activityType === 'dragtext') {
+        if (!String(item.textBefore || '').trim() && !String(item.textAfter || '').trim()) {
+          issues.push({ itemId, field: 'textBefore', code: 'BLANK_CONTEXT_REQUIRED' });
+        }
+      }
+      if (adapter.optionListProp === 'options' && adapter.hasCorrectOption) {
+        if (!item.correctOptionId) issues.push({ itemId, field: 'correctOptionId', code: 'REQUIRED' });
+        const options = Array.isArray(item.options) ? item.options : [];
+        const keys = options.map(opt => optionTextKey(opt.text));
+        options.forEach((opt, index) => {
+          const key = keys[index];
+          if (!key || keys.indexOf(key) !== keys.lastIndexOf(key)) {
+            issues.push({ itemId, optionId: opt.id, field: 'text', code: key ? 'DUPLICATE_OPTION' : 'REQUIRED' });
+          }
+        });
+      } else if (activity.activityType === 'summary') {
+        const distractors = Array.isArray(item.distractors) ? item.distractors : [];
+        const correctKey = optionTextKey(item.correctStatement);
+        const distKeys = distractors.map(d => optionTextKey(d.text));
+        const allKeys = [correctKey, ...distKeys];
+        if (correctKey && distKeys.includes(correctKey)) {
+          issues.push({ itemId, field: 'correctStatement', code: 'DUPLICATE_OPTION' });
+        }
+        distractors.forEach((d, idx) => {
+          const key = distKeys[idx];
+          if (!key) {
+            issues.push({ itemId, optionId: d.id, field: 'text', code: 'REQUIRED' });
+          } else if (allKeys.indexOf(key) !== allKeys.lastIndexOf(key)) {
+            issues.push({ itemId, optionId: d.id, field: 'text', code: 'DUPLICATE_OPTION' });
+          }
+        });
+      }
+      if (activity.activityType === 'crossword' && String(item.word || '').trim()) {
+        if (!Adapters.normalizeSpanishWord(item.word, { uppercase: true })) {
+          issues.push({ itemId, field: 'word', code: 'WORD_FORMAT' });
+        }
+      }
+      if (activity.activityType === 'findthewords' && String(item.word || '').trim()) {
+        if (!Adapters.normalizeSpanishWord(item.word, { uppercase: false })) {
+          issues.push({ itemId, field: 'word', code: 'WORD_FORMAT' });
+        }
+      }
+    }
 
-      if (!String(item.question || '').trim()) issues.push({ itemId, field: 'question', code: 'REQUIRED' });
-      if (!String(item.feedback || '').trim()) issues.push({ itemId, field: 'feedback', code: 'REQUIRED' });
-      if (!item.correctOptionId) issues.push({ itemId, field: 'correctOptionId', code: 'REQUIRED' });
-
-      const options = Array.isArray(item.options) ? item.options : [];
-      const keys = options.map(opt => optionTextKey(opt.text));
-      options.forEach((opt, index) => {
+    if (adapter.uniqueField) {
+      const { field, normalize } = adapter.uniqueField;
+      const keys = activity.items.map(item => normalizeUniqueKey(item[field], normalize, Adapters));
+      activity.items.forEach((item, index) => {
         const key = keys[index];
-        if (!key || keys.indexOf(key) !== keys.lastIndexOf(key)) {
-          issues.push({
-            itemId,
-            optionId: opt.id,
-            field: 'text',
-            code: key ? 'DUPLICATE_OPTION' : 'REQUIRED'
-          });
+        if (key && keys.indexOf(key) !== keys.lastIndexOf(key)) {
+          issues.push({ itemId: item.id, field, code: 'DUPLICATE_ITEM' });
         }
       });
     }
+
+    if (activity.activityType === 'crossword' && activity.items.length >= 2) {
+      const words = activity.items.map(item => Adapters.normalizeSpanishWord(item.word, { uppercase: true }));
+      if (words.every(Boolean) && new Set(words).size === words.length && !Adapters.areWordsConnectedGraph(words)) {
+        const disconnected = Adapters.findDisconnectedWordIndices(words);
+        for (const idx of disconnected) {
+          issues.push({ itemId: activity.items[idx].id, field: 'word', code: 'DISCONNECTED_WORDS' });
+        }
+      }
+    }
+
     return issues;
   }
 
@@ -153,6 +265,8 @@
 
   function applyOptimisticOperation(activity, operation) {
     if (!activity || !operation) return { activity, changed: false };
+    const Adapters = getAdaptersApi();
+    const adapter = Adapters.getAdapter(activity.activityType);
     const next = cloneValue(activity);
     let changed = false;
     const hasCatalog = Boolean(next.evidence && Array.isArray(next.evidence.fragments));
@@ -177,7 +291,8 @@
           }
           break;
         case 'setOptionText': {
-          const opt = item.options?.find(entry => entry.id === operation.optionId);
+          const list = adapter.optionListProp ? item[adapter.optionListProp] : null;
+          const opt = list?.find(entry => entry.id === operation.optionId);
           if (opt && opt.text !== operation.text) {
             opt.text = operation.text;
             delete item.reviewed;
@@ -262,7 +377,10 @@
       projectId: sessionDto?.projectId || null,
       origin: sessionDto?.origin || 'wizard',
       limits: { ...DEFAULT_LIMITS, ...(sessionDto?.limits || {}) },
+      formatLimits: sessionDto?.formatLimits ? { ...sessionDto.formatLimits } : null,
       source: sessionDto?.source ? cloneValue(sessionDto.source) : null,
+      sourceFiles: Array.isArray(sessionDto?.sourceFiles) ? cloneValue(sessionDto.sourceFiles) : [],
+      ephemeralDocs: [],
       activity,
       serverRevision: activity?.revision || 0,
       issues,
@@ -277,7 +395,10 @@
       exportMessage: '',
       exportTone: 'info',
       preparedPackage: null,
-      lastExportedProject: null
+      lastExportedProject: null,
+      regenState: 'idle',
+      regenError: '',
+      pendingProposal: null
     };
   }
 
@@ -312,31 +433,24 @@
     const issues = state?.issues;
     if (!Array.isArray(issues) || issues.length === 0) return null;
     const first = issues[0];
-    if (first.field === 'title') {
+    if (first.field === 'title' && !first.itemId) {
       return { issue: first, itemId: null, selector: '#editor-title-input' };
     }
     const item = state.activity?.items?.find(entry => entry.id === first.itemId) || null;
     if (!item) return { issue: first, itemId: null, selector: '#editor-title-input' };
 
+    const adapter = getAdaptersApi().getAdapter(state.activity?.activityType);
     if (first.field === 'text' && first.optionId) {
       return { issue: first, itemId: item.id, selector: `#editor-option-${first.optionId}` };
     }
     if (first.field === 'correctOptionId') {
       const firstOptId = item.options?.[0]?.id;
-      return { issue: first, itemId: item.id, selector: firstOptId ? `#editor-correct-${firstOptId}` : '#editor-question' };
+      return { issue: first, itemId: item.id, selector: firstOptId ? `#editor-correct-${firstOptId}` : adapter.primaryFieldSelector };
     }
-    const fieldSelectors = {
-      question: '#editor-question',
-      feedback: '#editor-feedback',
-      statement: '#editor-statement',
-      isTrue: '#editor-tf-true',
-      feedbackOnCorrect: '#editor-feedback-correct',
-      feedbackOnIncorrect: '#editor-feedback-incorrect'
-    };
     return {
       issue: first,
       itemId: item.id,
-      selector: fieldSelectors[first.field] || '#editor-title-input'
+      selector: adapter.fieldSelectors[first.field] || adapter.primaryFieldSelector || '#editor-title-input'
     };
   }
 
@@ -363,6 +477,7 @@
   const api = {
     DEFAULT_LIMITS,
     ACTIVITY_TYPE_LABELS,
+    ISSUE_MESSAGES,
     cloneValue,
     normalizeEditableTitle,
     optionTextKey,

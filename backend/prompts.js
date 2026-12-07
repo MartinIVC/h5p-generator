@@ -6,6 +6,8 @@ const PROMPT_VERSION = 'h5p-14-v4';
 const ACTIVITY_PROMPT_VERSION = 'h5p-16-v1';
 // Versión de directrices de trazabilidad con identificadores de evidencia (H5P-37).
 const EVIDENCE_PROMPT_VERSION = 'h5p-37-v1';
+// Versión de directrices de regeneración individual por elemento (H5P-46).
+const SINGLE_ITEM_PROMPT_VERSION = 'h5p-46-v1';
 
 const EVIDENCE_GROUNDING_INSTRUCTION = `El material de referencia está dividido en fragmentos numerados con encabezados como [E1|S1|p.1] o [E2|S1].
 En cada elemento generado incluye "evidenciaIds" con entre 1 y 3 identificadores exactos (por ejemplo ["E1", "E3"]) correspondientes a los fragmentos que realmente respaldan el enunciado, la respuesta correcta y la retroalimentación o explicación.
@@ -304,10 +306,82 @@ function buildActivityPrompt({ activityType = 'questionset', text, instructions,
   };
 }
 
+function buildSingleItemRegenerationPrompt({
+  activityType = 'questionset',
+  text,
+  instructions = '',
+  totalCount = 1,
+  itemIndex = 0,
+  currentItem = null,
+  otherItems = [],
+  itemInstructions = '',
+  hasEvidenceMarkers = false,
+  contextMode = 'full-context'
+}) {
+  const canonical = resolveActivityType(activityType);
+  if (!canonical) throw new Error('INVALID_ARGUMENT');
+  const spec = ACTIVITY_SPECS[canonical];
+  const isRetrieved = contextMode === 'rag-bm25';
+  const baseSystem = (canonical === 'questionset' || canonical === 'multichoice')
+    ? (hasEvidenceMarkers
+      ? SYSTEM_INSTRUCTION.replace('No agregues campos al esquema.', 'Incluye también "evidenciaIds" conforme al esquema y no agregues otros campos.')
+      : SYSTEM_INSTRUCTION)
+    : FORMAT_INSTRUCTIONS[canonical];
+  let systemText = hasEvidenceMarkers
+    ? `${baseSystem}\n${EVIDENCE_GROUNDING_INSTRUCTION}`
+    : baseSystem;
+  if (isRetrieved) {
+    systemText = `${systemText}\n${RAG_CONTEXT_INSTRUCTION}`;
+  }
+  systemText = `${systemText}\nEstás regenerando ÚNICAMENTE un elemento individual dentro de una actividad existente. Devuelve un arreglo JSON con exactamente 1 elemento que mejore o sustituya al elemento actual respetando el esquema, las directrices del docente y la coherencia con los demás elementos de la actividad.`;
+
+  const parts = [
+    { text: `Formato H5P: ${spec.label}. Regenera exactamente 1 ${spec.unitSingular} para reemplazar la posición ${itemIndex + 1} de ${totalCount}. Devuelve un arreglo JSON de longitud 1.` },
+    { text: `Directrices pedagógicas originales del docente (cadena JSON): ${JSON.stringify(instructions || '')}` }
+  ];
+
+  if (typeof itemInstructions === 'string' && itemInstructions.trim()) {
+    parts.push({ text: `Indicación específica del docente para este elemento (cadena JSON): ${JSON.stringify(itemInstructions.trim())}` });
+  }
+
+  if (canonical === 'sortparagraphs' && Array.isArray(otherItems) && otherItems.length > 0) {
+    const sequence = [];
+    let otherCursor = 0;
+    for (let pos = 0; pos < totalCount; pos++) {
+      if (pos === itemIndex) {
+        sequence.push(`[POSICIÓN ${pos + 1}: ELEMENTO A REGENERAR]`);
+      } else if (otherCursor < otherItems.length) {
+        sequence.push(`[POSICIÓN ${pos + 1}]: ${otherItems[otherCursor++]?.parrafo || ''}`);
+      }
+    }
+    parts.push({ text: `Secuencia actual de la actividad (mantén la continuidad lógica/cronológica y no repitas párrafos existentes, cadena JSON): ${JSON.stringify(sequence)}` });
+  } else if (canonical === 'crossword' && Array.isArray(otherItems) && otherItems.length > 0) {
+    const existingWords = otherItems.map(entry => entry?.palabra).filter(Boolean);
+    parts.push({ text: `Palabras ya presentes en el crucigrama (la nueva palabra DEBE ser distinta y compartir letras suficientes para cruzarse formando una cuadrícula conectada, cadena JSON): ${JSON.stringify(existingWords)}` });
+  } else if (Array.isArray(otherItems) && otherItems.length > 0) {
+    parts.push({ text: `Otros elementos ya presentes en la actividad (evita duplicarlos o repetir su concepto principal, cadena JSON): ${JSON.stringify(otherItems)}` });
+  }
+
+  if (currentItem) {
+    parts.push({ text: `Elemento actual a sustituir (propón una versión mejorada o alternativa fundamentada en el material, cadena JSON): ${JSON.stringify(currentItem)}` });
+  }
+
+  const materialPrefix = isRetrieved
+    ? 'Fragmentos seleccionados del material de referencia (cadena JSON)'
+    : 'Material de referencia completo (cadena JSON)';
+  parts.push({ text: `${materialPrefix}: ${JSON.stringify(text)}` });
+
+  return {
+    systemInstruction: { parts: [{ text: systemText }] },
+    contents: [{ role: 'user', parts }]
+  };
+}
+
 module.exports = {
   PROMPT_VERSION,
   ACTIVITY_PROMPT_VERSION,
   EVIDENCE_PROMPT_VERSION,
+  SINGLE_ITEM_PROMPT_VERSION,
   EVIDENCE_GROUNDING_INSTRUCTION,
   RAG_CONTEXT_INSTRUCTION,
   ACTIVITY_SPECS,
@@ -316,5 +390,6 @@ module.exports = {
   getActivitySpec,
   isValidActivityCount,
   buildQuestionPrompt,
-  buildActivityPrompt
+  buildActivityPrompt,
+  buildSingleItemRegenerationPrompt
 };

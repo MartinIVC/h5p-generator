@@ -65,73 +65,79 @@ global.fetch = async (url, options) => {
   const wantsEvidence = rawRequired.includes('evidenciaIds');
   const required = rawRequired.filter(key => key !== 'evidenciaIds');
   const promptText = JSON.stringify(parsedBody.contents || '');
+  const systemText = JSON.stringify(parsedBody.systemInstruction || '');
+  const isSingleRegen = systemText.includes('ÚNICAMENTE un elemento individual');
   const hasE2 = promptText.includes('[E2|');
   const effectiveCount = networkMode === 'invalid' && invalidResponses++ === 0 ? count - 1 : count;
   let values;
   if (required.includes('afirmacion') && required.includes('esVerdadera')) {
     values = Array.from({ length: effectiveCount }, () => ({
-      afirmacion: 'La integridad exige exactitud de los datos.',
+      afirmacion: isSingleRegen ? 'Afirmación regenerada sobre integridad.' : 'La integridad exige exactitud de los datos.',
       esVerdadera: true,
       retroalimentacionCorrecta: 'Retroalimentación inicial correcta.',
       retroalimentacionIncorrecta: 'Retroalimentación inicial incorrecta.'
     }));
   } else if (required.includes('respuesta') && required.includes('pista') && !required.includes('textoAntes')) {
     values = Array.from({ length: effectiveCount }, (_, i) => ({
-      pregunta: `¿Qué garantiza la integridad ${i + 1}?`,
-      respuesta: `Exactitud ${i + 1}`,
-      pista: `Pista ${i + 1}`
+      pregunta: isSingleRegen ? '¿Qué protege la integridad regenerada?' : `¿Qué garantiza la integridad ${i + 1}?`,
+      respuesta: isSingleRegen ? 'Exactitud regenerada' : `Exactitud ${i + 1}`,
+      pista: isSingleRegen ? 'Pista regenerada' : `Pista ${i + 1}`
     }));
   } else if (required.includes('textoAntes') && required.includes('respuesta')) {
     values = Array.from({ length: effectiveCount }, (_, i) => ({
-      textoAntes: `Enunciado ${i + 1} sobre`,
-      respuesta: 'exactitud',
+      textoAntes: isSingleRegen ? 'Enunciado regenerado sobre' : `Enunciado ${i + 1} sobre`,
+      respuesta: isSingleRegen ? 'confidencialidad' : 'exactitud',
       textoDespues: 'en sistemas.',
       pista: 'Clave'
     }));
   } else if (required.includes('textoAntes') && required.includes('palabra')) {
     values = Array.from({ length: effectiveCount }, (_, i) => ({
-      textoAntes: `El principio ${i + 1} protege la`,
-      palabra: 'integridad',
+      textoAntes: isSingleRegen ? 'El principio regenerado protege la' : `El principio ${i + 1} protege la`,
+      palabra: isSingleRegen ? 'exactitud' : 'integridad',
       textoDespues: 'de los datos.',
       pista: 'Concepto'
     }));
   } else if (required.includes('afirmacionCorrecta')) {
     values = Array.from({ length: effectiveCount }, (_, i) => ({
-      afirmacionCorrecta: `Idea correcta ${i + 1}`,
-      distractores: [`Distractor A ${i + 1}`, `Distractor B ${i + 1}`],
+      afirmacionCorrecta: isSingleRegen ? 'Idea correcta regenerada' : `Idea correcta ${i + 1}`,
+      distractores: isSingleRegen ? ['Distractor regenerado A', 'Distractor regenerado B'] : [`Distractor A ${i + 1}`, `Distractor B ${i + 1}`],
       pista: ''
     }));
   } else if (required.includes('parrafo')) {
     values = Array.from({ length: effectiveCount }, (_, i) => ({
-      parrafo: `Paso ${i + 1} del procedimiento.`
+      parrafo: isSingleRegen ? 'Paso regenerado del procedimiento.' : `Paso ${i + 1} del procedimiento.`
     }));
   } else if (required.includes('pista') && required.includes('palabra')) {
-    values = [
-      { pista: 'Conjunto de información', palabra: 'DATOS' },
-      { pista: 'Conexiones entre nodos', palabra: 'REDES' }
-    ].slice(0, effectiveCount);
+    values = isSingleRegen
+      ? [{ pista: 'Palabra clave compartida', palabra: 'CLAVE' }]
+      : [
+          { pista: 'Conjunto de información', palabra: 'DATOS' },
+          { pista: 'Conexiones entre nodos', palabra: 'REDES' }
+        ].slice(0, effectiveCount);
   } else if (required.length === 1 && required[0] === 'palabra') {
-    values = [
-      { palabra: 'datos' },
-      { palabra: 'redes' },
-      { palabra: 'clave' }
-    ].slice(0, effectiveCount);
+    values = isSingleRegen
+      ? [{ palabra: 'seguridad' }]
+      : [
+          { palabra: 'datos' },
+          { palabra: 'redes' },
+          { palabra: 'clave' }
+        ].slice(0, effectiveCount);
   } else if (required.includes('titulo') && required.includes('explicacion')) {
     values = Array.from({ length: effectiveCount }, (_, i) => ({
-      titulo: `Concepto ${i + 1}`,
-      explicacion: `Explicación detallada del concepto ${i + 1}.`
+      titulo: isSingleRegen ? 'Concepto regenerado' : `Concepto ${i + 1}`,
+      explicacion: isSingleRegen ? 'Explicación regenerada del concepto.' : `Explicación detallada del concepto ${i + 1}.`
     }));
   } else if (required.includes('pregunta') && required.includes('opciones') && !required.includes('retroalimentacion')) {
     values = Array.from({ length: effectiveCount }, (_, i) => ({
-      pregunta: `Pregunta ${i + 1}`,
+      pregunta: isSingleRegen ? 'Pregunta regenerada' : `Pregunta ${i + 1}`,
       opciones: ['A) Exactitud', 'B) Publicidad', 'C) Velocidad', 'D) Color'],
       respuestaCorrecta: 'A) Exactitud'
     }));
   } else {
     values = Array.from({ length: effectiveCount }, (_, i) => ({
       ...questions[0],
-      pregunta: `Pregunta ${i + 1}`,
-      retroalimentacion: `${questions[0].retroalimentacion} Pregunta ${i + 1}.`
+      pregunta: isSingleRegen ? 'Pregunta regenerada por Gemini' : `Pregunta ${i + 1}`,
+      retroalimentacion: isSingleRegen ? 'Retroalimentación regenerada.' : `${questions[0].retroalimentacion} Pregunta ${i + 1}.`
     }));
   }
   if (wantsEvidence) {
@@ -289,15 +295,22 @@ async function run() {
   await evaluate('document.querySelector(".skip-link").click()');
   await waitFor('window.location.hash === "#main-content"');
   assert.equal(Array.isArray(await invoke('getCourses')), true);
-  // H5P-30: los tres formatos MVP y sus alias sin sesión editorial no generan ni empaquetan.
+  // H5P-46: los 12 formatos y alias legados exigen sesión editorial antes de generar.
   const callsBeforeMvpGuard = fetchCalls;
-  for (const [mvpType, mvpCount] of [['questionset', 1], ['multichoice', 1], ['truefalse', 1], ['question-set', 1], ['multiple-choice', 1]]) {
-    assert.equal((await invoke('generateH5P', { documentIds: [inspected.documentId], activityType: mvpType, questionCount: mvpCount, instructions: '' })).code, 'EDITOR_SESSION_REQUIRED', mvpType);
+  for (const [reqType, reqCount] of [
+    ['questionset', 1], ['multichoice', 1], ['truefalse', 1], ['question-set', 1], ['multiple-choice', 1],
+    ['singlechoiceset', 1], ['blanks', 1], ['dragtext', 1], ['summary', 1], ['sortparagraphs', 3],
+    ['crossword', 2], ['findthewords', 3], ['accordion', 1], ['flashcards', 1]
+  ]) {
+    assert.equal((await invoke('generateH5P', { documentIds: [inspected.documentId], activityType: reqType, questionCount: reqCount, instructions: '' })).code, 'EDITOR_SESSION_REQUIRED', reqType);
   }
   assert.equal(fetchCalls, callsBeforeMvpGuard);
 
-  // Ruta directa (9 formatos no-MVP): reintentos, respaldo de modelo, cuota, 20 ítems y guardado.
-  const request = { documentIds: [inspected.documentId], activityType: 'singlechoiceset', questionCount: 1, instructions: '' };
+  // Ruta editorial (H5P-46): reintentos, respaldo de modelo, cuota, 20 ítems, prepareReviewed y guardado.
+  const ipcDraft = await invoke('saveDraft', { courseId: 'unassigned', activityType: 'singlechoiceset', questionCount: 1, files: [{ name: 'sample.txt', size: 64, lastModified: 1 }] });
+  const ipcOpened = await invoke('openEditor', { draftId: ipcDraft.id });
+  assert.equal(ipcOpened.status, 'ok');
+  const request = { documentIds: [inspected.documentId], activityType: 'singlechoiceset', questionCount: 1, instructions: '', sessionId: ipcOpened.sessionId };
   const before = fetchCalls;
   assert.equal((await invoke('generateH5P', { ...request, extra: 'invalid' })).code, 'INVALID_ARGUMENT');
   assert.equal(fetchCalls, before);
@@ -315,12 +328,14 @@ async function run() {
   const beforeFallback = fetchCalls;
   const generated = await invoke('generateH5P', request);
   assert.equal(generated.status, 'ok');
-  assert.equal(generated.kind, 'package');
+  assert.equal(generated.kind, 'editable');
   assert.equal(fetchCalls - beforeFallback, 2);
   networkMode = 'ok';
-  const save = { packageId: generated.packageId, suggestedName: 'actividad' };
-  assert.equal((await invoke('saveH5PFile', { packageId: generated.packageId, suggestedName: '.h5p' })).code, 'INVALID_ARGUMENT');
-  assert.equal((await invoke('saveH5PFile', { packageId: generated.packageId, suggestedName: 'actividad:1' })).code, 'INVALID_ARGUMENT');
+  const prepared1 = await invoke('prepareReviewedH5P', { sessionId: ipcOpened.sessionId, expectedRevision: generated.activity.revision });
+  assert.equal(prepared1.status, 'ok');
+  const save = { packageId: prepared1.packageId, suggestedName: 'actividad' };
+  assert.equal((await invoke('saveH5PFile', { packageId: prepared1.packageId, suggestedName: '.h5p' })).code, 'INVALID_ARGUMENT');
+  assert.equal((await invoke('saveH5PFile', { packageId: prepared1.packageId, suggestedName: 'actividad:1' })).code, 'INVALID_ARGUMENT');
   assert.equal((await invoke('saveH5PFile', save)).status, 'cancelled');
   assert.equal(fs.existsSync(path.join(directory, 'output.h5p')), false);
   dialogMode = 'failure';
@@ -339,12 +354,16 @@ async function run() {
   assert.equal(unassignedAfterFirstSave[0].id, saved.projectId);
   assert.equal(unassignedAfterFirstSave[0].fileExists, true);
   assert.deepEqual(unassignedAfterFirstSave[0].sourceFiles, [{ name: 'sample.txt' }]);
+  const ipcDraft20 = await invoke('saveDraft', { courseId: 'unassigned', activityType: 'singlechoiceset', questionCount: 20, files: [{ name: 'sample.txt', size: 64, lastModified: 1 }] });
+  const ipcOpened20 = await invoke('openEditor', { draftId: ipcDraft20.id });
   networkMode = 'invalid';
   const beforeCorrection = fetchCalls;
-  const twenty = await invoke('generateH5P', { ...request, questionCount: 20 });
+  const twenty = await invoke('generateH5P', { ...request, sessionId: ipcOpened20.sessionId, questionCount: 20 });
   assert.equal(twenty.status, 'ok'); assert.equal(twenty.questionCount, 20);
   assert.equal(fetchCalls - beforeCorrection, 2);
-  assert.equal((await invoke('saveH5PFile', { packageId: twenty.packageId, suggestedName: 'veinte' })).status, 'ok');
+  const prep20 = await invoke('prepareReviewedH5P', { sessionId: ipcOpened20.sessionId, expectedRevision: twenty.activity.revision });
+  assert.equal(prep20.status, 'ok');
+  assert.equal((await invoke('saveH5PFile', { packageId: prep20.packageId, suggestedName: 'veinte' })).status, 'ok');
   // H5P-22: sobrescribir la misma ruta actualiza el registro sin duplicar proyectos
   assert.equal((await invoke('getProjects', 'unassigned')).length, 1);
   const recoveredZip = await JSZip.loadAsync(fs.readFileSync(path.join(directory, 'output.h5p')));
@@ -353,24 +372,36 @@ async function run() {
   for (const choice of recoveredContent.choices) {
     assert.equal(choice.answers.length, 4);
   }
-  // H5P-30 Fase 14: los 9 formatos no-MVP siguen operando en ruta directa con worker de producción.
+  // H5P-46: los 9 formatos expandidos generan contenido editable con sesión abierta y empaquetan vía prepareReviewedH5P.
   networkMode = 'ok';
-  for (const [directType, directCount] of [
+  for (const [edType, edCount] of [
     ['singlechoiceset', 2], ['blanks', 2], ['dragtext', 2], ['summary', 2],
     ['sortparagraphs', 3], ['crossword', 2], ['findthewords', 3], ['accordion', 2], ['flashcards', 2]
   ]) {
-    const directRes = await invoke('generateH5P', {
+    const d = await invoke('saveDraft', { courseId: 'unassigned', activityType: edType, questionCount: edCount, files: [] });
+    const o = await invoke('openEditor', { draftId: d.id });
+    assert.equal(o.status, 'ok', edType);
+    const edRes = await invoke('generateH5P', {
       documentIds: [inspected.documentId],
-      activityType: directType,
-      questionCount: directCount,
-      instructions: ''
+      activityType: edType,
+      questionCount: edCount,
+      instructions: '',
+      sessionId: o.sessionId
     });
-    assert.equal(directRes.status, 'ok', directType);
-    assert.equal(directRes.kind, 'package', directType);
-    assert.equal(directRes.questionCount, directCount, directType);
+    assert.equal(edRes.status, 'ok', edType);
+    assert.equal(edRes.kind, 'editable', edType);
+    assert.equal(edRes.questionCount, edCount, edType);
+    const prepRes = await invoke('prepareReviewedH5P', { sessionId: o.sessionId, expectedRevision: edRes.activity.revision });
+    assert.equal(prepRes.status, 'ok', edType);
+    await invoke('closeEditor', { sessionId: o.sessionId });
+    await invoke('deleteDraft', d.id);
   }
+  const relDraft = await invoke('saveDraft', { courseId: 'unassigned', activityType: 'singlechoiceset', questionCount: 1, files: [] });
+  const relOpened = await invoke('openEditor', { draftId: relDraft.id });
   assert.equal((await invoke('releaseDocument', inspected.documentId)).status, 'ok');
-  assert.equal((await invoke('generateH5P', request)).code, 'DOCUMENT_NOT_FOUND');
+  assert.equal((await invoke('generateH5P', { ...request, sessionId: relOpened.sessionId })).code, 'DOCUMENT_NOT_FOUND');
+  await invoke('closeEditor', { sessionId: relOpened.sessionId });
+  await invoke('deleteDraft', relDraft.id);
   // Segundo renderer local: los UUID de otro propietario no son utilizables.
   const other = new BrowserWindow({ show: false, webPreferences: { preload: path.join(__dirname, 'frontend/preload.js'), contextIsolation: true, nodeIntegration: false } });
   await other.loadFile(path.join(__dirname, 'frontend/index.html'));
@@ -574,14 +605,17 @@ async function run() {
   await evaluate('document.querySelector(\'.btn-quick-count[data-count="3"]\').click()');
   await evaluate('document.getElementById("h5p-name").value = "Tarjetas INF-421"');
   await evaluate('document.getElementById("btn-generate-h5p").click()');
-  await waitFor('!document.getElementById("btn-save-h5p").classList.contains("hidden")');
+  // H5P-46: Tarjetas didácticas ahora abre directamente el Paso 3 editable (#panel-export)
+  await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && Boolean(document.getElementById("editor-flashcard-question"))');
+  await evaluate('document.getElementById("btn-editor-confirm-prepare").click()');
+  await waitFor('!document.getElementById("btn-editor-save-file").classList.contains("hidden")');
   dialogMode = 'ok';
-  await evaluate('document.getElementById("btn-save-h5p").click()');
-  await waitFor('document.getElementById("generation-status").textContent.includes("guardado y añadido")');
-  // H5P-22: botón directo "Ver en carpeta" en Paso 2 localiza el archivo recién guardado y se oculta al cambiar formato
-  assert.equal(await evaluate('document.getElementById("btn-reveal-saved-h5p").classList.contains("hidden")'), false);
+  await evaluate('document.getElementById("btn-editor-save-file").click()');
+  await waitFor('document.getElementById("editor-status-banner").textContent.includes("guardado y añadido")');
+  // H5P-22: botón "Ver en carpeta" en Paso 3 localiza el archivo recién guardado
+  assert.equal(await evaluate('document.getElementById("btn-editor-reveal-file").classList.contains("hidden")'), false);
   const revealsBeforeDirect = revealedFiles.length;
-  await evaluate('document.getElementById("btn-reveal-saved-h5p").click()');
+  await evaluate('document.getElementById("btn-editor-reveal-file").click()');
   await waitFor(`true`);
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(revealedFiles.length, revealsBeforeDirect + 1);
@@ -597,12 +631,27 @@ async function run() {
   assert.equal(flashcardsMeta.title, 'Tarjetas INF-421');
   assert.equal(flashcardsContent.cards.length, 3);
   assert.equal(fs.readdirSync(directory).some(name => name.startsWith('.h5p-work-')), false);
+
+  // Iniciar nuevo flujo con ui.txt para probar navegación Tab, cancelación temprana/en vuelo y notificaciones H5P-27
+  await evaluate(`window.coursesManager.startProjectCreation('unassigned')`);
+  await waitFor('!document.getElementById("panel-upload").classList.contains("hidden")');
+  await evaluate(`(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['Material sintético sobre integridad.'], 'ui.txt', {type:'text/plain', lastModified: 1700000000000}));
+    const input = document.getElementById('upload-file-input');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await waitFor('!document.getElementById("btn-next-step").disabled');
+  await evaluate(`document.getElementById('btn-next-step').click()`);
+  await waitFor('!document.getElementById("panel-selector").classList.contains("hidden") && Boolean(document.getElementById("question-count"))');
+
   // CA-1/CA-2/CA-3: Cuestionario habilita botones rápidos 3/5/10 y selector 1..20
+  await evaluate('document.querySelector(\'.activity-type-card[data-activity-type="flashcards"]\').click()');
   const flashcardsPlaceholder = await evaluate('document.getElementById("upload-prompt-input").placeholder');
   await evaluate('document.querySelector(\'.activity-type-card[data-activity-type="questionset"]\').click()');
   const questionsetPlaceholder = await evaluate('document.getElementById("upload-prompt-input").placeholder');
   assert.notEqual(flashcardsPlaceholder, questionsetPlaceholder);
-  assert.equal(await evaluate('document.getElementById("btn-reveal-saved-h5p").classList.contains("hidden")'), true);
   assert.equal(await evaluate('document.querySelector(\'.activity-type-card[data-activity-type="questionset"]\').classList.contains("selected")'), true);
   assert.equal(await evaluate('document.getElementById("question-count").disabled'), false);
   await evaluate('document.querySelector(\'.btn-quick-count[data-count="3"]\').click()');
@@ -615,7 +664,7 @@ async function run() {
   window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
   window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
   await waitFor('document.activeElement.id === "upload-prompt-input"');
-  // Usar singlechoiceset para las comprobaciones de ruta directa en Paso 2 (H5P-27, H5P-33, H5P-36).
+  // Usar singlechoiceset para las comprobaciones de cancelación y notificaciones H5P-27/H5P-33/H5P-36.
   await evaluate('document.querySelector(\'.activity-type-card[data-activity-type="singlechoiceset"]\').click()');
   // Cancelar antes de enviar la solicitud no llama a Gemini.
   const callsBeforeEarlyCancel = fetchCalls;
@@ -652,7 +701,7 @@ async function run() {
   assert.equal(await evaluate('document.getElementById("generation-status").textContent'), '');
   assert.equal(await evaluate('document.getElementById("upload-prompt-input").disabled'), true);
   await new Promise(resolve => setTimeout(resolve, 1300));
-  assert.equal(await evaluate('document.getElementById("generation-progress-step").textContent'), 'Generando y preparando la actividad H5P…');
+  assert.equal(await evaluate('document.getElementById("generation-progress-step").textContent'), 'Generando contenido editable con Gemini…');
   rejectCancellation = true;
   await evaluate('document.getElementById("btn-cancel-generation").click()');
   await waitFor('document.getElementById("generation-progress-step").textContent.includes("No se pudo solicitar")');
@@ -665,21 +714,9 @@ async function run() {
   assert.equal(nativeNotifications.length, 1);
   networkMode = 'ok';
   await evaluate('document.getElementById("btn-generate-h5p").click()');
-  await waitFor('!document.getElementById("btn-save-h5p").classList.contains("hidden")');
-  assert.equal(await evaluate('document.getElementById("generation-status").dataset.state'), 'success');
+  await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && Boolean(document.getElementById("btn-editor-confirm-prepare"))');
   assert.equal(nativeNotifications.length, 2);
-  assert.equal(nativeNotifications[1].body, 'Actividad H5P lista para guardar.');
-  const successStatusContrast = await measureContrast([['status', '#generation-status']]);
-  assert.ok(successStatusContrast.light.status >= 4.5, `Contraste insuficiente en #generation-status success (light): ${successStatusContrast.light.status}`);
-  assert.ok(successStatusContrast.dark.status >= 4.5, `Contraste insuficiente en #generation-status success (dark): ${successStatusContrast.dark.status}`);
-  // H5P-36: editar instrucciones tras generar invalida el paquete pendiente y oculta #btn-save-h5p
-  await evaluate(`(() => {
-    const prompt = document.getElementById('upload-prompt-input');
-    prompt.value = 'Enfoca las preguntas en casos prácticos.';
-    prompt.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
-  assert.equal(await evaluate('document.getElementById("btn-save-h5p").classList.contains("hidden")'), true);
-  assert.equal(await evaluate('document.getElementById("btn-reveal-saved-h5p").classList.contains("hidden")'), true);
+  assert.equal(nativeNotifications[1].body, 'Actividad H5P lista para revisar.');
   // H5P-27 CA-5: desactivar notificaciones del sistema desde Opciones silencia avisos nativos pero conserva avisos visibles en la UI
   await evaluate('window.configManager.openSettingsModal()');
   await waitFor('Boolean(document.querySelector(\'input[name="system-notifications"][value="disabled"]\'))');
@@ -687,10 +724,8 @@ async function run() {
   await waitFor('document.getElementById("notifications-preference-status").textContent.includes("desactivadas")');
   assert.deepEqual(await invoke('getNotificationSettings'), { enabled: false, supported: true });
   await evaluate('document.getElementById("btn-close-settings-modal").click()');
-  await evaluate('document.getElementById("btn-generate-h5p").click()');
-  await waitFor('!document.getElementById("btn-save-h5p").classList.contains("hidden")');
-  assert.match(await evaluate('document.getElementById("generation-status").textContent'), /Comprueba las respuestas y explicaciones/);
-  assert.equal(await evaluate('document.activeElement.id'), 'btn-save-h5p');
+  await evaluate('document.getElementById("btn-editor-confirm-prepare").click()');
+  await waitFor('!document.getElementById("btn-editor-save-file").classList.contains("hidden")');
   assert.equal(nativeNotifications.length, 2);
   // Reactivar preferencia en Opciones y probar guardado cancelado (sin aviso nativo) vs guardado exitoso (con aviso nativo sin secretos)
   await evaluate('window.configManager.openSettingsModal()');
@@ -699,12 +734,12 @@ async function run() {
   await waitFor('document.getElementById("notifications-preference-status").textContent.includes("activadas")');
   await evaluate('document.getElementById("btn-close-settings-modal").click()');
   dialogMode = 'cancel';
-  await evaluate('document.getElementById("btn-save-h5p").click()');
-  await waitFor('document.getElementById("generation-status").textContent.includes("cancelado")');
+  await evaluate('document.getElementById("btn-editor-save-file").click()');
+  await waitFor('document.getElementById("editor-status-banner").textContent.includes("cancelado")');
   assert.equal(nativeNotifications.length, 2);
   dialogMode = 'ok';
-  await evaluate('document.getElementById("btn-save-h5p").click()');
-  await waitFor('document.getElementById("generation-status").textContent.includes("guardado y añadido")');
+  await evaluate('document.getElementById("btn-editor-save-file").click()');
+  await waitFor('document.getElementById("editor-status-banner").textContent.includes("guardado y añadido")');
   assert.equal(nativeNotifications.length, 3);
   assert.equal(nativeNotifications[2].body, 'Archivo H5P guardado.');
   assert.doesNotMatch(JSON.stringify(nativeNotifications), /synthetic-test-key|integridad|output\.h5p|ui\.txt|Tarjetas/i);
@@ -741,26 +776,28 @@ async function run() {
   await waitFor('!document.getElementById("panel-selector").classList.contains("hidden") && Boolean(document.getElementById("upload-prompt-input"))');
   assert.equal(await evaluate('document.getElementById("upload-prompt-input").value'), 'Instrucciones restauradas desde borrador');
   assert.match(await evaluate('document.getElementById("upload-prompt-counter").textContent'), /40 \/ 10\.000/);
-  const saveProject = storage.saveProject;
-  storage.saveProject = () => { throw new Error('private project error'); };
+  const saveExportedOrig = storage.saveExportedProject;
+  storage.saveExportedProject = () => { throw new Error('private project error'); };
   await evaluate('document.getElementById("h5p-name").value = "private-activity"; document.getElementById("btn-generate-h5p").click()');
-  await waitFor('!document.getElementById("btn-save-h5p").classList.contains("hidden")');
+  await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && Boolean(document.getElementById("btn-editor-confirm-prepare"))');
+  await evaluate('document.getElementById("btn-editor-confirm-prepare").click()');
+  await waitFor('!document.getElementById("btn-editor-save-file").classList.contains("hidden")');
   dialogMode = 'ok';
-  await evaluate('document.getElementById("btn-save-h5p").click()');
-  await waitFor('document.getElementById("generation-status").dataset.state === "warning"');
-  const warning = await evaluate('document.getElementById("generation-status").textContent');
+  await evaluate('document.getElementById("btn-editor-save-file").click()');
+  await waitFor('document.getElementById("editor-status-banner").dataset.state === "warning"');
+  const warning = await evaluate('document.getElementById("editor-status-banner").textContent');
   assert.match(warning, /guardado.*Aviso/);
   assert.doesNotMatch(warning, /private|output/);
   assert.ok(fs.existsSync(path.join(directory, 'output.h5p')));
-  for (const [theme, ratios] of Object.entries(await measureContrast([['warning', '#generation-status']]))) {
+  for (const [theme, ratios] of Object.entries(await measureContrast([['warning', '#editor-status-banner']]))) {
     assert.ok(ratios.warning >= 4.5, `Contraste de advertencia (${theme}): ${ratios.warning}`);
   }
-  storage.saveProject = saveProject;
+  storage.saveExportedProject = saveExportedOrig;
 
   let resolveSaveDialog;
   saveDialogGate = new Promise(resolve => { resolveSaveDialog = resolve; });
-  await evaluate('document.getElementById("btn-save-h5p").click()');
-  await waitFor('document.getElementById("generation-status").dataset.state === "progress"');
+  await evaluate('document.getElementById("btn-editor-save-file").click()');
+  await waitFor('document.getElementById("editor-status-banner").dataset.state === "progress"');
   const nextDraft = await evaluate(`window.coursesManager.saveDraft({
     courseId: 'unassigned', prompt: 'Nuevo borrador', files: []
   })`);
@@ -913,24 +950,26 @@ async function run() {
   window.setSize(840, 600);
   await waitFor('window.innerWidth <= 860');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
-  // Verificar modo compacto (< 760 px de panel) y modo amplio (>= 760 px de panel)
+  // Verificar modo compacto (< 560 px de panel) y modo amplio (>= 560 px de panel, incluyendo media pantalla 955 px y 840×600)
   const layoutCheck = await evaluate(`(() => {
     const panel = document.getElementById('panel-export');
     const card = document.getElementById('editor-panel-card');
     const initialWidth = panel.getBoundingClientRect().width;
-    const initialMatches = card.classList.contains('is-compact') === (initialWidth < 760);
-    panel.style.maxWidth = '700px';
+    const initialMatches = card.classList.contains('is-compact') === (initialWidth < 560);
+    panel.style.maxWidth = '500px';
     window.editorManager.syncCompactMode();
     const compactActive = card.classList.contains('is-compact');
     const compactNavVisible = getComputedStyle(card.querySelector('.editor-compact-nav')).display !== 'none';
+    const compactPillsCount = card.querySelectorAll('.editor-compact-pill').length;
     const sidebarHiddenInCompact = getComputedStyle(card.querySelector('.editor-question-sidebar')).display === 'none';
     panel.style.maxWidth = '';
     window.editorManager.syncCompactMode();
-    return { initialMatches, compactActive, compactNavVisible, sidebarHiddenInCompact };
+    return { initialMatches, compactActive, compactNavVisible, compactPillsCount, sidebarHiddenInCompact };
   })()`);
   assert.equal(layoutCheck.initialMatches, true);
   assert.equal(layoutCheck.compactActive, true);
   assert.equal(layoutCheck.compactNavVisible, true);
+  assert.equal(layoutCheck.compactPillsCount, 2);
   assert.equal(layoutCheck.sidebarHiddenInCompact, true);
   const editorContrast = await measureContrast([
     ['savePill', '#editor-save-pill'],
@@ -1200,7 +1239,7 @@ async function run() {
   await evaluate('document.getElementById("btn-next-step").click()');
   await waitFor('!document.getElementById("panel-selector").classList.contains("hidden")');
 
-  // Formato no-MVP (Flashcards) muestra trazabilidad de solo lectura en Paso 2 con Pág. 2 y salto directo al visor PDF
+  // H5P-46 + H5P-37: Flashcards ahora abre Paso 3 editable con trazabilidad Pág. 2, salto al visor PDF y regeneración individual comparativa
   await evaluate(`(() => {
     document.querySelector('.activity-type-card[data-activity-type="flashcards"]').click();
     const count = document.getElementById('question-count');
@@ -1208,14 +1247,95 @@ async function run() {
     count.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('btn-generate-h5p').click();
   })()`);
-  await waitFor('!document.getElementById("step2-traceability-container").classList.contains("hidden") && Boolean(document.getElementById("step2-traceability-panel"))');
-  await evaluate('document.getElementById("step2-traceability-panel").open = true');
-  assert.match(await evaluate('document.getElementById("step2-traceability-panel").textContent'), /Pág\. 2/);
-  await evaluate('document.querySelector("[data-action=open-step2-evidence-source][data-evidence-id=E2]").click()');
+  await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && Boolean(document.getElementById("editor-flashcard-question"))');
+  // Editar Tarjeta 1 manualmente para comprobar que regenerar Tarjeta 2 la preserva intacta
+  await evaluate(`(() => {
+    const q1 = document.getElementById('editor-flashcard-question');
+    q1.value = 'Pregunta tarjeta 1 editada manual';
+    q1.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await evaluate('window.editorManager.flush()');
+  // Pasar a Tarjeta 2 -> tiene evidencia E2 (Pág. 2) y salto directo a página 2 / 2 del PDF
+  await evaluate(`(() => {
+    const navBtns = document.querySelectorAll('.editor-question-nav-btn');
+    if (navBtns.length >= 2 && getComputedStyle(document.querySelector('.editor-question-sidebar')).display !== 'none') {
+      navBtns[1].click();
+    } else {
+      document.getElementById('btn-editor-next-item').click();
+    }
+  })()`);
+  await waitFor('document.getElementById("editor-active-item-heading").textContent.includes("Tarjeta 2 de 2")');
+  assert.match(await evaluate('document.getElementById("editor-evidence-section").textContent'), /Pág\. 2/);
+  await evaluate('document.querySelector("[data-action=open-evidence-source][data-evidence-id=E2]").click()');
   await waitFor('!document.getElementById("preview-modal").classList.contains("hidden") && (document.getElementById("pdf-page-indicator")?.textContent || "").includes("2 / 2")');
   assert.match(await evaluate('document.querySelector(".preview-evidence-banner")?.textContent || ""'), /Pág\. 2/);
   await evaluate('document.getElementById("btn-close-preview").click()');
   await waitFor('document.getElementById("preview-modal").classList.contains("hidden")');
+
+  // H5P-46: Regeneración individual con vista comparativa -> primero DESCARTAR, luego ACEPTAR
+  await evaluate('document.getElementById("btn-editor-regenerate-item").click()');
+  await waitFor('!document.getElementById("modal-confirm-dialog").classList.contains("hidden") && Boolean(document.getElementById("regen-btn-submit"))');
+  assert.match(await evaluate('document.getElementById("regen-modal-body").textContent'), /guia-multipagina\.pdf/);
+  await evaluate(`(() => {
+    const instr = document.getElementById('regen-item-instructions');
+    instr.value = 'Hazla más concreta';
+    instr.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('regen-btn-submit').click();
+  })()`);
+  await waitFor('Boolean(document.getElementById("regen-btn-accept")) && Boolean(document.getElementById("regen-btn-reject"))');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  const regenContrast = await measureContrast([
+    ['diffBadge', '.regen-diff-badge'],
+    ['proposedVal', '.regen-compare-col.is-proposed .regen-col-value', '.regen-compare-col.is-proposed']
+  ]);
+  for (const [theme, ratios] of Object.entries(regenContrast)) {
+    assert.ok(ratios.diffBadge >= 4.5, `Contraste .regen-diff-badge (${theme}): ${ratios.diffBadge}`);
+    assert.ok(ratios.proposedVal >= 4.5, `Contraste .regen-col-value propuesta (${theme}): ${ratios.proposedVal}`);
+  }
+  // Descartar conserva la tarjeta actual sin cambios
+  await evaluate('document.getElementById("regen-btn-reject").click()');
+  await waitFor('document.getElementById("modal-confirm-dialog").classList.contains("hidden")');
+  assert.equal(await evaluate('document.getElementById("editor-flashcard-answer").value'), 'Exactitud 2');
+
+  // Volver a abrir y ACEPTAR -> actualiza solo Tarjeta 2, marca needs_review y preserva Tarjeta 1 editada
+  await evaluate('document.getElementById("btn-editor-regenerate-item").click()');
+  await waitFor('Boolean(document.getElementById("regen-btn-submit"))');
+  await evaluate('document.getElementById("regen-btn-submit").click()');
+  await waitFor('Boolean(document.getElementById("regen-btn-accept"))');
+  await evaluate('document.getElementById("regen-btn-accept").click()');
+  await waitFor('document.getElementById("modal-confirm-dialog").classList.contains("hidden") && document.getElementById("editor-flashcard-answer")?.value === "Exactitud regenerada"');
+  assert.equal(await evaluate('document.getElementById("editor-evidence-status-pill")?.dataset.evidenceStatus'), 'needs_review');
+  // Comprobar que Tarjeta 1 conservó su edición manual
+  await evaluate(`(() => {
+    const navBtns = document.querySelectorAll('.editor-question-nav-btn');
+    if (navBtns.length >= 2 && getComputedStyle(document.querySelector('.editor-question-sidebar')).display !== 'none') {
+      navBtns[0].click();
+    } else {
+      document.getElementById('btn-editor-prev-item').click();
+    }
+  })()`);
+  await waitFor('document.getElementById("editor-flashcard-question")?.value === "Pregunta tarjeta 1 editada manual"');
+
+  // Volver a Paso 2 y comprobar reasignación de evidencia en QuestionSet + edición de Summary (3er distractor) y Blanks (vista previa)
+  await evaluate('document.getElementById("btn-editor-back-config").click()');
+  await waitFor('!document.getElementById("panel-selector").classList.contains("hidden")');
+
+  // Probar Summary con 3er distractor y Blanks en Paso 3
+  await evaluate(`(() => {
+    document.querySelector('.activity-type-card[data-activity-type="summary"]').click();
+    const count = document.getElementById('question-count');
+    count.value = '2';
+    count.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('btn-generate-h5p').click();
+  })()`);
+  await waitFor('!document.getElementById("modal-confirm-dialog").classList.contains("hidden") && Boolean(document.getElementById("ui-confirm-accept"))');
+  await evaluate('document.getElementById("ui-confirm-accept").click()');
+  await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && Boolean(document.getElementById("btn-editor-add-distractor"))');
+  await evaluate('document.getElementById("btn-editor-add-distractor").click()');
+  await waitFor('document.querySelectorAll(".editor-distractor-row").length === 3');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await evaluate('document.getElementById("btn-editor-back-config").click()');
+  await waitFor('!document.getElementById("panel-selector").classList.contains("hidden")');
 
   // Formato editable (QuestionSet) sobre el mismo PDF multipágina: reasignar evidencia E1 + E2 mediante el modal selector
   await evaluate(`(() => {
@@ -1225,6 +1345,8 @@ async function run() {
     count.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('btn-generate-h5p').click();
   })()`);
+  await waitFor('!document.getElementById("modal-confirm-dialog").classList.contains("hidden") && Boolean(document.getElementById("ui-confirm-accept"))');
+  await evaluate('document.getElementById("ui-confirm-accept").click()');
   await waitFor('!document.getElementById("panel-export").classList.contains("hidden") && Boolean(document.getElementById("btn-editor-reassign-evidence"))');
   await evaluate('document.getElementById("btn-editor-reassign-evidence").click()');
   await waitFor('Boolean(document.getElementById("evidence-pick-E2"))');
@@ -1309,6 +1431,6 @@ async function run() {
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
 
   assertNoListeners();
-  console.log('PASS: paquete Linux, aislamiento, preload/IPC, workers, RAG híbrido H5P-31 (>220k chars, NO_RELEVANT_CONTEXT + cobertura global, banner ancho completo), editor H5P-30 + trazabilidad H5P-37 (PDF multipágina, reasignación, contexto local sin fuente, trazabilidad Paso 2, .h5p limpio), 9 formatos directos, errores, recuperación tras reinicio, guardado, registro, permisos por ventana y ausencia de puertos TCP de escucha. Interfaz a 840 × 600 y contraste WCAG AA comprobados. Gemini y diálogo simulados.');
+  console.log('PASS: paquete Linux, aislamiento, preload/IPC, workers, RAG híbrido H5P-31 (>220k chars, NO_RELEVANT_CONTEXT + cobertura global, banner ancho completo), editor H5P-30 + 12 formatos y regeneración individual H5P-46 (comparación, descarte, aceptación preservando ediciones, Summary 3er distractor) + trazabilidad H5P-37 (PDF multipágina, reasignación, contexto local sin fuente, .h5p limpio), errores, recuperación tras reinicio, guardado, registro, permisos por ventana y ausencia de puertos TCP de escucha. Interfaz a 840 × 600 y contraste WCAG AA comprobados. Gemini y diálogo simulados.');
   app.exit(0);
 }

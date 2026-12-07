@@ -53,13 +53,20 @@ function mainWithMocks({ focused = false, supported = true, writeFails = false, 
       showOpenDialog: async () => ({ canceled: false, filePaths: ['/tmp/backup.json'] })
     }
   };
+  const draftsStore = [{ id: 'draft-notif-1', courseId: 'unassigned', files: [] }];
+  const editorialStore = new Map();
   const storage = {
     createBackupPayload: () => ({ sample: 'private document text' }),
     inspectBackupPayload: () => ({ counts: { courses: 0 } }),
     restoreBackupPayload: () => ({ counts: { courses: 0 } }),
     getApiKey: () => 'AIza-clave-secreta',
     getCourseById: () => ({ id: 'curso' }),
+    getDrafts: () => draftsStore.map(d => ({ ...d })),
+    getEditorialDraft: id => editorialStore.get(id) || null,
+    saveEditorialDraft: (id, payload) => { editorialStore.set(id, structuredClone(payload)); return true; },
+    deleteDraft: () => true,
     saveProject: project => ({ id: 'proj-1', ...project }),
+    saveExportedProject: project => ({ id: 'proj-1', ...project }),
     getSystemNotificationsEnabled: () => enabledPref,
     setSystemNotificationsEnabled: (value) => {
       if (typeof value !== 'boolean') throw new Error('invalid');
@@ -239,11 +246,14 @@ describe('Avisos nativos de operaciones completadas', () => {
       bytes: new Uint8Array(Buffer.from('Texto confidencial del apunte'))
     });
     assert.equal(inspected.status, 'ok');
+    const opened = await handlers.get('h5p:open-editor')(trustedEvent, { draftId: 'draft-notif-1' });
+    assert.equal(opened.status, 'ok');
     const req = {
       documentIds: [inspected.documentId],
       activityType: 'singlechoiceset',
       questionCount: 1,
-      instructions: 'Instrucción privada'
+      instructions: 'Instrucción privada',
+      sessionId: opened.sessionId
     };
 
     // En segundo plano: error remoto y éxito generan avisos nativos sin datos sensibles
@@ -256,10 +266,16 @@ describe('Avisos nativos de operaciones completadas', () => {
     const generated = await handlers.get('h5p:generate')(trustedEvent, req);
     assert.equal(generated.status, 'ok');
     assert.equal(notifications.length, 2);
-    assert.equal(notifications[1].body, 'Actividad H5P lista para guardar.');
+    assert.equal(notifications[1].body, 'Actividad H5P lista para revisar.');
+
+    const prepared = await handlers.get('h5p:prepare-reviewed')(trustedEvent, {
+      sessionId: opened.sessionId,
+      expectedRevision: generated.activity.revision
+    });
+    assert.equal(prepared.status, 'ok');
 
     const saved = await handlers.get('h5p:save-file')(trustedEvent, {
-      packageId: generated.packageId,
+      packageId: prepared.packageId,
       suggestedName: 'evaluacion-privada'
     });
     assert.equal(saved.status, 'ok');
@@ -268,14 +284,17 @@ describe('Avisos nativos de operaciones completadas', () => {
     assert.doesNotMatch(JSON.stringify(notifications), /AIza|confidencial|privad/i);
 
     // Con ventana enfocada o preferencia desactivada: sin notificaciones nativas
+    const opened2 = await handlers.get('h5p:open-editor')(trustedEvent, { draftId: 'draft-notif-1' });
+    assert.equal(opened2.status, 'ok');
+    const req2 = { ...req, sessionId: opened2.sessionId };
     setFocused(true);
-    const focusedGen = await handlers.get('h5p:generate')(trustedEvent, req);
+    const focusedGen = await handlers.get('h5p:generate')(trustedEvent, req2);
     assert.equal(focusedGen.status, 'ok');
     assert.equal(notifications.length, 3);
 
     setFocused(false);
     await handlers.get('academic:setNotificationSettings')(trustedEvent, { enabled: false });
-    const mutedGen = await handlers.get('h5p:generate')(trustedEvent, req);
+    const mutedGen = await handlers.get('h5p:generate')(trustedEvent, req2);
     assert.equal(mutedGen.status, 'ok');
     assert.equal(notifications.length, 3);
   });
