@@ -1,6 +1,6 @@
 # Moodle 4.5.17 LTS local para pruebas y demostraciones
 
-Este entorno reproducible levanta una instancia local de **Moodle 4.5.17 LTS** (misma rama LTS que UCM Virtual) con PostgreSQL 16, el servicio oficial **Moodle mobile web service** activado, el enlace **Preferencias → Claves de seguridad** habilitado y las **36 bibliotecas H5P** de los 12 formatos precargadas.
+Este entorno reproducible levanta una instancia local de **Moodle 4.5.17 LTS** (misma rama LTS que UCM Virtual) con PostgreSQL 16, el servicio oficial **Moodle mobile web service** activado, el enlace **Preferencias → Claves de seguridad** habilitado, el mini-plugin **`local_h5pgenerator`** preinstalado (publicación directa en **Ramo → Unidad**) y las **36 bibliotecas H5P** de los 12 formatos precargadas.
 
 ## Requisitos previos
 

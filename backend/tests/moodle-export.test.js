@@ -13,7 +13,9 @@ const {
   validateMoodleToken,
   sanitizeH5PFileName,
   verifyMoodleConnection,
-  uploadH5PToMoodlePrivateFiles
+  getMoodlePublishTargets,
+  uploadH5PToMoodlePrivateFiles,
+  publishH5PToMoodleCourse
 } = require('../moodleClient');
 const { AcademicStorage } = require('../storage');
 const { packH5PPackage } = require('../h5pPacker');
@@ -94,7 +96,7 @@ test('AcademicStorage: cifra el token Moodle con safeStorage, permite actualizar
     return decoded.slice(4);
   };
 
-  assert.deepEqual(storage.getMoodleConfigStatus(), { configured: false, baseUrl: '', maskedToken: '', siteName: '' });
+  assert.deepEqual(storage.getMoodleConfigStatus(), { configured: false, baseUrl: '', maskedToken: '', siteName: '', supportsDirectPublish: false });
   assert.equal(storage.getMoodleCredentials(), null);
 
   const saved = storage.saveMoodleConfig({
@@ -398,4 +400,176 @@ test('IPC h5p:export-moodle: valida remitente/argumentos, envía sin destruir el
   const staleRes = await exportHandler({ sender }, { packageId: prepared2.packageId, suggestedName: 'Prueba Revision' });
   assert.equal(staleRes.code, 'REVISION_CONFLICT');
   assert.equal(uploadCalls, 1);
+});
+
+test('moodleClient + IPC: detecta plugin local_h5pgenerator, lista cursos/unidades, publica directo en unidad y conserva respaldo a Archivos privados', async t => {
+  let pluginEnabled = false;
+  let spoofedOrigin = false;
+  let lastPublishParams = null;
+
+  const srv = await startMockMoodleServer(async (req, bodyBuf, res) => {
+    assert.equal(req.url.includes(SAMPLE_TOKEN), false, 'El token nunca debe viajar en la URL');
+    res.setHeader('Content-Type', 'application/json');
+
+    if (req.url === '/webservice/upload.php') {
+      res.end(JSON.stringify([{ itemid: 7771, filename: 'actividad-curso.h5p' }]));
+      return;
+    }
+
+    if (req.url === '/webservice/rest/server.php') {
+      const params = new URLSearchParams(bodyBuf.toString('utf8'));
+      const fn = params.get('wsfunction');
+      if (fn === 'core_webservice_get_site_info') {
+        const fns = [{ name: 'core_user_add_user_private_files' }];
+        if (pluginEnabled) {
+          fns.push({ name: 'local_h5pgenerator_get_targets' }, { name: 'local_h5pgenerator_publish_h5p' });
+        }
+        res.end(JSON.stringify({
+          sitename: 'Moodle UCM Demo',
+          release: '4.5.17',
+          username: 'docente_prueba',
+          uploadfiles: 1,
+          usercanmanageownfiles: true,
+          functions: fns
+        }));
+        return;
+      }
+      if (fn === 'local_h5pgenerator_get_targets') {
+        assert.equal(pluginEnabled, true, 'No debe invocar get_targets si el plugin no está anunciado');
+        res.end(JSON.stringify({
+          courses: [{
+            id: 3,
+            shortname: 'INF421',
+            fullname: 'INF-421 Módulo Integrador',
+            sections: [
+              { sectionnum: 0, name: 'General', visible: true },
+              { sectionnum: 2, name: 'Unidad 2: Seguridad', visible: true }
+            ]
+          }]
+        }));
+        return;
+      }
+      if (fn === 'local_h5pgenerator_publish_h5p') {
+        lastPublishParams = Object.fromEntries(params.entries());
+        res.end(JSON.stringify({
+          cmid: 91,
+          instanceid: 44,
+          courseid: Number(params.get('courseid')),
+          sectionnum: Number(params.get('sectionnum')),
+          name: params.get('name'),
+          visible: params.get('visible') === '1',
+          activityurl: spoofedOrigin ? 'https://evil.example/phish' : `http://127.0.0.1:${srv.baseUrl.split(':').pop()}/mod/h5pactivity/view.php?id=91`,
+          courseurl: spoofedOrigin ? 'https://evil.example/course' : `http://127.0.0.1:${srv.baseUrl.split(':').pop()}/course/view.php?id=3#section-2`
+        }));
+        return;
+      }
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  t.after(() => srv.close());
+
+  // 1. Sin plugin -> supportsDirectPublish: false (sin error y sin llamar get_targets)
+  const noPlugin = await getMoodlePublishTargets({ baseUrl: srv.baseUrl, token: SAMPLE_TOKEN });
+  assert.equal(noPlugin.status, 'ok');
+  assert.equal(noPlugin.supportsDirectPublish, false);
+  assert.deepEqual(noPlugin.courses, []);
+
+  // 2. Con plugin -> lista cursos/unidades y publica directo validando mismo origen
+  pluginEnabled = true;
+  const withPlugin = await getMoodlePublishTargets({ baseUrl: srv.baseUrl, token: SAMPLE_TOKEN });
+  assert.equal(withPlugin.supportsDirectPublish, true);
+  assert.equal(withPlugin.courses.length, 1);
+  assert.equal(withPlugin.courses[0].sections[1].sectionNum, 2);
+
+  const packed = await packH5PPackage('truefalse', [{
+    afirmacion: 'La publicación directa crea la actividad en la sección elegida.',
+    esVerdadera: true,
+    retroalimentacionCorrecta: 'Correcto.',
+    retroalimentacionIncorrecta: 'Incorrecto.'
+  }], { title: 'Actividad Unidad 2' });
+
+  spoofedOrigin = true;
+  const published = await publishH5PToMoodleCourse({
+    baseUrl: srv.baseUrl,
+    token: SAMPLE_TOKEN,
+    bytes: packed.bytes,
+    fileName: 'Actividad Unidad 2.h5p',
+    courseId: 3,
+    sectionNum: 2,
+    activityName: 'Evaluación Unidad 2',
+    visible: false
+  });
+  assert.equal(published.status, 'ok');
+  assert.equal(published.mode, 'course_section');
+  assert.equal(published.cmid, 91);
+  assert.equal(published.visible, false);
+  assert.equal(lastPublishParams.draftitemid, '7771');
+  assert.equal(lastPublishParams.visible, '0');
+  // URL externa maliciosa reemplazada por URL segura del propio origen configurado
+  assert.equal(published.activityUrl, `${srv.baseUrl}/mod/h5pactivity/view.php?id=91`);
+  assert.equal(published.courseUrl, `${srv.baseUrl}/course/view.php?id=3#section-2`);
+
+  // 3. IPC h5p:export-moodle con destination: 'course_section'
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'h5p-moodle-direct-ipc-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+  const storage = new AcademicStorage(path.join(tmpDir, 'academic_store.json'));
+  storage._encryptString = plain => ({ isEncrypted: true, payload: Buffer.from(`ENC:${plain}`, 'utf8').toString('base64') });
+  storage._decryptString = env => Buffer.from(env.payload, 'base64').toString('utf8').slice(4);
+  storage.saveMoodleConfig({ baseUrl: srv.baseUrl, token: SAMPLE_TOKEN, siteName: 'Moodle UCM Demo', supportsDirectPublish: true });
+  assert.equal(storage.getMoodleConfigStatus().supportsDirectPublish, true);
+
+  const localCourse = storage.saveCourse({ name: 'Módulo Integrador', code: 'INF-421', term: '2026-2' });
+  const draft = storage.saveDraft({ courseId: localCourse.id, activityType: 'truefalse', questionCount: 1, prompt: '' });
+  const editor = createH5PEditor({ storage });
+  const notifications = [];
+  const generation = createH5PGeneration({
+    inspection: { getDocument: () => null },
+    storage,
+    dialog: { showSaveDialog: async () => ({ canceled: true }) },
+    BrowserWindow: { fromWebContents: () => ({}) },
+    app: { getPath: () => tmpDir },
+    notify: (_event, body) => notifications.push(body),
+    editor
+  });
+  const handlers = new Map();
+  const ipcMain = { handle: (ch, fn) => handlers.set(ch, fn) };
+  const sender = createFakeSender();
+  registerH5PIpcHandlers(ipcMain, ev => ev?.sender === sender, { inspect: async () => ({}), release: async () => ({}) }, generation, editor);
+
+  const opened = await handlers.get('h5p:open-editor')({ sender }, { draftId: draft.id });
+  const activity = createEditableActivity({
+    activityType: 'truefalse',
+    title: 'Quiz Seguridad',
+    items: [{ afirmacion: 'HTTPS cifra el transporte.', esVerdadera: true, retroalimentacionCorrecta: 'Sí.', retroalimentacionIncorrecta: 'No.' }]
+  });
+  editor.saveGeneratedContent(sender, opened.sessionId, {
+    activity,
+    source: { activityType: 'truefalse', questionCount: 1, title: 'Quiz Seguridad', instructions: '' },
+    sourceFiles: []
+  });
+  const prepared = await handlers.get('h5p:prepare-reviewed')({ sender }, { sessionId: opened.sessionId, expectedRevision: activity.revision });
+  const exportHandler = handlers.get('h5p:export-moodle');
+
+  // Argumentos inválidos para course_section
+  assert.equal((await exportHandler({ sender }, { packageId: prepared.packageId, suggestedName: 'ok', destination: 'course_section' })).code, 'INVALID_ARGUMENT');
+  assert.equal((await exportHandler({ sender }, { packageId: prepared.packageId, suggestedName: 'ok', destination: 'course_section', courseId: -1, sectionNum: 0 })).code, 'INVALID_ARGUMENT');
+  assert.equal((await exportHandler({ sender }, { packageId: prepared.packageId, suggestedName: 'ok', destination: 'private_files', courseId: 3 })).code, 'INVALID_ARGUMENT');
+
+  spoofedOrigin = false;
+  const res = await exportHandler({ sender }, {
+    packageId: prepared.packageId,
+    suggestedName: 'Quiz Seguridad',
+    destination: 'course_section',
+    courseId: 3,
+    sectionNum: 2,
+    activityName: 'Quiz Seguridad Unidad 2',
+    visible: true
+  });
+  assert.equal(res.status, 'ok');
+  assert.equal(res.mode, 'course_section');
+  assert.equal(res.cmid, 91);
+  assert.equal(res.activityUrl, `${srv.baseUrl}/mod/h5pactivity/view.php?id=91`);
+  assert.equal(JSON.stringify(res).includes(SAMPLE_TOKEN), false);
+  assert.equal(notifications.some(n => n.includes('curso de Moodle') && !n.includes(SAMPLE_TOKEN)), true);
 });

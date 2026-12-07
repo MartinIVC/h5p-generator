@@ -6,6 +6,10 @@ const VERIFY_TIMEOUT_MS = 15000;
 const UPLOAD_TIMEOUT_MS = 45000;
 const MAX_URL_LENGTH = 2048;
 const TOKEN_PATTERN = /^[a-zA-Z0-9]{16,128}$/;
+const DIRECT_PUBLISH_FUNCTIONS = Object.freeze([
+  'local_h5pgenerator_get_targets',
+  'local_h5pgenerator_publish_h5p'
+]);
 
 const MOODLE_ERROR_MESSAGES = Object.freeze({
   INVALID_URL: 'La dirección de Moodle no es válida. Usa una URL completa como https://lms.ucm.cl.',
@@ -14,11 +18,13 @@ const MOODLE_ERROR_MESSAGES = Object.freeze({
   MOODLE_NOT_CONFIGURED: 'Primero configura la conexión con tu Moodle en Configuración.',
   SECURE_STORAGE_UNAVAILABLE: 'El almacenamiento seguro de credenciales no está disponible en este equipo.',
   MOODLE_TOKEN_INVALID: 'El token de Moodle fue rechazado o expiró. Verifica tu clave en Preferencias > Claves de seguridad.',
-  MOODLE_NO_PERMISSION: 'Tu cuenta o token de Moodle no tiene permiso para subir archivos a Archivos privados.',
+  MOODLE_NO_PERMISSION: 'Tu cuenta o token de Moodle no tiene permiso para subir o publicar actividades en este destino.',
   MOODLE_UPLOAD_DISABLED: 'Este servicio web de Moodle no tiene habilitada la subida de archivos.',
   MOODLE_QUOTA_EXCEEDED: 'No hay espacio suficiente en tus Archivos privados de Moodle para guardar esta actividad.',
   MOODLE_FILE_TOO_LARGE: 'El archivo .h5p supera el tamaño máximo de subida permitido por este Moodle.',
   MOODLE_REDIRECT_BLOCKED: 'La dirección de Moodle devolvió una redirección inesperada. Verifica la URL exacta del sitio.',
+  MOODLE_DIRECT_PUBLISH_UNAVAILABLE: 'Este servidor Moodle no tiene instalado el complemento local_h5pgenerator para publicar directo en una unidad. Puedes enviar la actividad a tus Archivos privados.',
+  MOODLE_INVALID_TARGET: 'El curso o la unidad seleccionados ya no están disponibles en Moodle.',
   MOODLE_UNAVAILABLE: 'Los servicios web de Moodle no están disponibles en la dirección indicada.',
   MOODLE_NETWORK_ERROR: 'No se pudo conectar con Moodle. Revisa la dirección y tu conexión de red.',
   MOODLE_TIMEOUT: 'Moodle tardó demasiado en responder. Inténtalo nuevamente.',
@@ -246,11 +252,15 @@ async function verifyMoodleConnection({ baseUrl, token, signal, fetchImpl } = {}
   if (info.usercanmanageownfiles === false) {
     throw moodleError('MOODLE_NO_PERMISSION');
   }
+  let supportsDirectPublish = false;
   if (Array.isArray(info.functions) && info.functions.length > 0) {
     const hasPrivateFilesFn = info.functions.some(fn => fn && fn.name === 'core_user_add_user_private_files');
     if (!hasPrivateFilesFn) {
       throw moodleError('MOODLE_NO_PERMISSION');
     }
+    supportsDirectPublish = DIRECT_PUBLISH_FUNCTIONS.every(
+      requiredFn => info.functions.some(fn => fn && fn.name === requiredFn)
+    );
   }
 
   return {
@@ -259,26 +269,34 @@ async function verifyMoodleConnection({ baseUrl, token, signal, fetchImpl } = {}
     siteName: info.sitename.trim().slice(0, 140),
     release: typeof info.release === 'string' ? info.release.trim().slice(0, 40) : '',
     username: typeof info.username === 'string' ? info.username.trim().slice(0, 80) : '',
-    canUploadPrivateFiles: true
+    canUploadPrivateFiles: true,
+    supportsDirectPublish
   };
 }
 
-/**
- * Sube un paquete `.h5p` validado a la raíz `/` de los Archivos privados del docente en Moodle:
- * 1) POST /webservice/upload.php (área draft)
- * 2) POST /webservice/rest/server.php?wsfunction=core_user_add_user_private_files
- */
-async function uploadH5PToMoodlePrivateFiles({ baseUrl, token, bytes, fileName, signal, fetchImpl } = {}) {
-  const normalizedUrl = normalizeMoodleBaseUrl(baseUrl);
-  const validToken = validateMoodleToken(token);
+function assertSameOriginMoodleUrl(candidateUrl, normalizedBaseUrl, fallbackPath) {
+  const fallback = `${normalizedBaseUrl}${fallbackPath}`;
+  if (typeof candidateUrl !== 'string' || !candidateUrl.trim()) return fallback;
+  try {
+    const expected = new URL(normalizedBaseUrl);
+    const actual = new URL(candidateUrl.trim());
+    if (actual.origin === expected.origin && (actual.protocol === 'https:' || actual.protocol === 'http:')) {
+      return actual.href;
+    }
+  } catch {
+    // Usar URL determinista del propio servidor configurado.
+  }
+  return fallback;
+}
 
+async function uploadDraftPackage({ normalizedUrl, validToken, bytes, fileName, signal, fetchImpl }) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || !hasZipSignature(bytes)) {
     throw moodleError('MOODLE_UPLOAD_FAILED');
   }
 
   const safeFileName = sanitizeH5PFileName(fileName);
 
-  // Paso 1: subir al área draft del usuario mediante multipart POST (token en cuerpo, nunca en query).
+  // Subir al área draft del usuario mediante multipart POST (token solo en cuerpo, nunca en query).
   const form = new FormData();
   form.set('token', validToken);
   form.set('itemid', '0');
@@ -315,6 +333,87 @@ async function uploadH5PToMoodlePrivateFiles({ baseUrl, token, bytes, fileName, 
     throw moodleError('MOODLE_UPLOAD_FAILED');
   }
 
+  const uploadedName = typeof firstFile.filename === 'string' && firstFile.filename.trim()
+    ? firstFile.filename.trim()
+    : safeFileName;
+
+  return { draftItemId, uploadedName };
+}
+
+/**
+ * Consulta si el Moodle configurado admite publicación directa en cursos/unidades (`local_h5pgenerator`)
+ * y, de ser así, retorna la lista de cursos y secciones donde el usuario puede añadir actividades H5P.
+ */
+async function getMoodlePublishTargets({ baseUrl, token, signal, fetchImpl } = {}) {
+  const verification = await verifyMoodleConnection({ baseUrl, token, signal, fetchImpl });
+  if (!verification.supportsDirectPublish) {
+    return {
+      status: 'ok',
+      baseUrl: verification.baseUrl,
+      siteName: verification.siteName,
+      supportsDirectPublish: false,
+      courses: []
+    };
+  }
+
+  const validToken = validateMoodleToken(token);
+  const raw = await callMoodleRest(verification.baseUrl, validToken, 'local_h5pgenerator_get_targets', {}, {
+    timeoutMs: VERIFY_TIMEOUT_MS,
+    signal,
+    fetchImpl
+  });
+
+  const rawCourses = Array.isArray(raw?.courses) ? raw.courses : [];
+  const courses = rawCourses
+    .filter(c => c && Number.isSafeInteger(Number(c.id)) && Number(c.id) > 0)
+    .slice(0, 200)
+    .map(c => {
+      const rawSections = Array.isArray(c.sections) ? c.sections : [];
+      const sections = rawSections
+        .filter(s => s && Number.isSafeInteger(Number(s.sectionnum)) && Number(s.sectionnum) >= 0)
+        .slice(0, 100)
+        .map(s => ({
+          sectionNum: Number(s.sectionnum),
+          name: typeof s.name === 'string' && s.name.trim()
+            ? s.name.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 160)
+            : (Number(s.sectionnum) === 0 ? 'General' : `Sección ${Number(s.sectionnum)}`),
+          visible: Boolean(s.visible)
+        }));
+      return {
+        id: Number(c.id),
+        shortname: typeof c.shortname === 'string' ? c.shortname.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 80) : '',
+        fullname: typeof c.fullname === 'string' ? c.fullname.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 180) : `Curso #${Number(c.id)}`,
+        sections
+      };
+    });
+
+  return {
+    status: 'ok',
+    baseUrl: verification.baseUrl,
+    siteName: verification.siteName,
+    supportsDirectPublish: true,
+    courses
+  };
+}
+
+/**
+ * Sube un paquete `.h5p` validado a la raíz `/` de los Archivos privados del docente en Moodle:
+ * 1) POST /webservice/upload.php (área draft)
+ * 2) POST /webservice/rest/server.php?wsfunction=core_user_add_user_private_files
+ */
+async function uploadH5PToMoodlePrivateFiles({ baseUrl, token, bytes, fileName, signal, fetchImpl } = {}) {
+  const normalizedUrl = normalizeMoodleBaseUrl(baseUrl);
+  const validToken = validateMoodleToken(token);
+
+  const { draftItemId, uploadedName } = await uploadDraftPackage({
+    normalizedUrl,
+    validToken,
+    bytes,
+    fileName,
+    signal,
+    fetchImpl
+  });
+
   // Paso 2: consolidar el archivo desde draft a Archivos privados (raíz /).
   await callMoodleRest(normalizedUrl, validToken, 'core_user_add_user_private_files', {
     draftid: draftItemId
@@ -324,23 +423,110 @@ async function uploadH5PToMoodlePrivateFiles({ baseUrl, token, bytes, fileName, 
     fetchImpl
   });
 
-  const uploadedName = typeof firstFile.filename === 'string' && firstFile.filename.trim()
-    ? firstFile.filename.trim()
-    : safeFileName;
-
   return {
     status: 'ok',
+    mode: 'private_files',
     baseUrl: normalizedUrl,
     fileName: uploadedName,
     privateFilesUrl: `${normalizedUrl}/user/files.php`
   };
 }
 
+/**
+ * Sube un paquete `.h5p` validado y lo publica directamente como actividad `mod_h5pactivity`
+ * en el curso y unidad elegidos (requiere plugin `local_h5pgenerator` en Moodle).
+ */
+async function publishH5PToMoodleCourse({
+  baseUrl,
+  token,
+  bytes,
+  fileName,
+  courseId,
+  sectionNum,
+  activityName,
+  visible = true,
+  intro = '',
+  signal,
+  fetchImpl
+} = {}) {
+  const normalizedUrl = normalizeMoodleBaseUrl(baseUrl);
+  const validToken = validateMoodleToken(token);
+
+  const numericCourseId = Number(courseId);
+  const numericSectionNum = Number(sectionNum);
+  if (!Number.isSafeInteger(numericCourseId) || numericCourseId <= 0 ||
+      !Number.isSafeInteger(numericSectionNum) || numericSectionNum < 0) {
+    throw moodleError('MOODLE_INVALID_TARGET');
+  }
+
+  const cleanName = typeof activityName === 'string'
+    ? activityName.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 255)
+    : '';
+  const finalName = cleanName || sanitizeH5PFileName(fileName).replace(/\.h5p$/i, '');
+
+  const { draftItemId, uploadedName } = await uploadDraftPackage({
+    normalizedUrl,
+    validToken,
+    bytes,
+    fileName,
+    signal,
+    fetchImpl
+  });
+
+  let created;
+  try {
+    created = await callMoodleRest(normalizedUrl, validToken, 'local_h5pgenerator_publish_h5p', {
+      courseid: numericCourseId,
+      sectionnum: numericSectionNum,
+      name: finalName,
+      draftitemid: draftItemId,
+      visible: visible ? '1' : '0',
+      intro: typeof intro === 'string' ? intro.trim().slice(0, 500) : ''
+    }, {
+      timeoutMs: UPLOAD_TIMEOUT_MS,
+      signal,
+      fetchImpl
+    });
+  } catch (error) {
+    if (error?.code === 'MOODLE_NO_PERMISSION') {
+      throw error;
+    }
+    throw error;
+  }
+
+  const cmid = Number(created?.cmid);
+  const instanceId = Number(created?.instanceid);
+  if (!Number.isSafeInteger(cmid) || cmid <= 0) {
+    throw moodleError('MOODLE_UPLOAD_FAILED');
+  }
+
+  const activityUrl = assertSameOriginMoodleUrl(created?.activityurl, normalizedUrl, `/mod/h5pactivity/view.php?id=${cmid}`);
+  const courseUrl = assertSameOriginMoodleUrl(created?.courseurl, normalizedUrl, `/course/view.php?id=${numericCourseId}#section-${numericSectionNum}`);
+
+  return {
+    status: 'ok',
+    mode: 'course_section',
+    baseUrl: normalizedUrl,
+    fileName: uploadedName,
+    cmid,
+    instanceId: Number.isSafeInteger(instanceId) && instanceId > 0 ? instanceId : 0,
+    courseId: numericCourseId,
+    sectionNum: numericSectionNum,
+    activityName: typeof created?.name === 'string' && created.name.trim() ? created.name.trim() : finalName,
+    visible: Boolean(created?.visible ?? visible),
+    activityUrl,
+    courseUrl
+  };
+}
+
 module.exports = {
   MOODLE_ERROR_MESSAGES,
+  DIRECT_PUBLISH_FUNCTIONS,
   normalizeMoodleBaseUrl,
   validateMoodleToken,
   sanitizeH5PFileName,
   verifyMoodleConnection,
-  uploadH5PToMoodlePrivateFiles
+  getMoodlePublishTargets,
+  uploadH5PToMoodlePrivateFiles,
+  publishH5PToMoodleCourse
 };

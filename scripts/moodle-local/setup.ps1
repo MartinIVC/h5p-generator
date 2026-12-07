@@ -28,6 +28,9 @@ if (-not (Test-Path (Join-Path $MoodleSrc "config.php"))) {
   docker exec h5p-moodle-web chown -R www-data:www-data /var/www/moodledata
 }
 
+Write-Host "==> Instalando/actualizando plugin local_h5pgenerator..."
+docker exec h5p-moodle-web su -s /bin/bash www-data -c "php /var/www/html/admin/cli/upgrade.php --non-interactive"
+
 Write-Host "==> Generando paquetes semilla de los 12 formatos para precargar bibliotecas H5P..."
 node (Join-Path $ScriptDir "seed-h5p-packages.cjs") $SeedDir
 docker exec h5p-moodle-web rm -rf /tmp/h5p_seed

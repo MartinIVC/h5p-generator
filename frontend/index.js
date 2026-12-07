@@ -9,7 +9,7 @@ const { createDocumentInspection } = require(path.join(__dirname, 'ipc', 'docume
 const { createH5PGeneration } = require(path.join(__dirname, 'ipc', 'h5pGeneration.js'));
 const { createH5PEditor } = require(path.join(__dirname, 'ipc', 'h5pEditor.js'));
 const { verifyGeminiKey } = require(path.join(__dirname, '..', 'backend', 'gemini.js'));
-const { verifyMoodleConnection, MOODLE_ERROR_MESSAGES } = require(path.join(__dirname, '..', 'backend', 'moodleClient.js'));
+const { verifyMoodleConnection, getMoodlePublishTargets, MOODLE_ERROR_MESSAGES } = require(path.join(__dirname, '..', 'backend', 'moodleClient.js'));
 // Chromium no detecta automáticamente Libsecret en sesiones Hyprland.
 if (process.platform === 'linux' && (process.env.XDG_CURRENT_DESKTOP || '').toLowerCase().split(':').includes('hyprland')) {
   app.commandLine.appendSwitch('password-store', 'gnome-libsecret');
@@ -410,17 +410,19 @@ function registerIpcHandlers() {
       return { status: 'error', code: 'INVALID_SENDER', message: 'La solicitud no proviene de la ventana de la aplicación.' };
     }
     if (!isPlainObject(payload) ||
-        Object.keys(payload).some(k => !['baseUrl', 'token', 'siteName'].includes(k)) ||
+        Object.keys(payload).some(k => !['baseUrl', 'token', 'siteName', 'supportsDirectPublish'].includes(k)) ||
         typeof payload.baseUrl !== 'string' || payload.baseUrl.length > 2048 ||
         (payload.token !== undefined && (typeof payload.token !== 'string' || payload.token.length > 256)) ||
-        (payload.siteName !== undefined && (typeof payload.siteName !== 'string' || payload.siteName.length > 200))) {
+        (payload.siteName !== undefined && (typeof payload.siteName !== 'string' || payload.siteName.length > 200)) ||
+        (payload.supportsDirectPublish !== undefined && typeof payload.supportsDirectPublish !== 'boolean')) {
       return { status: 'error', code: 'INVALID_ARGUMENT', message: 'Los datos de conexión con Moodle no son válidos.' };
     }
     try {
       const saved = academicStorage.saveMoodleConfig({
         baseUrl: payload.baseUrl,
         token: payload.token,
-        siteName: payload.siteName
+        siteName: payload.siteName,
+        supportsDirectPublish: payload.supportsDirectPublish
       });
       return { status: 'ok', ...saved };
     } catch (error) {
@@ -428,6 +430,41 @@ function registerIpcHandlers() {
         ? error.code
         : (String(error?.message || '').includes('almacenamiento seguro') ? 'SECURE_STORAGE_UNAVAILABLE' : 'INVALID_TOKEN');
       return { status: 'error', code, message: MOODLE_ERROR_MESSAGES[code] || 'No se pudo guardar la configuración de Moodle.' };
+    }
+  });
+
+  ipcMain.handle('moodle:get-publish-targets', async (event) => {
+    if (!isTrustedSender(event)) {
+      return { status: 'error', code: 'INVALID_SENDER', message: 'La solicitud no proviene de la ventana de la aplicación.' };
+    }
+    let stored;
+    try {
+      stored = academicStorage.getMoodleCredentials();
+    } catch {
+      return { status: 'error', code: 'SECURE_STORAGE_UNAVAILABLE', message: MOODLE_ERROR_MESSAGES.SECURE_STORAGE_UNAVAILABLE };
+    }
+    if (!stored || !stored.baseUrl || !stored.token) {
+      return { status: 'error', code: 'MOODLE_NOT_CONFIGURED', message: MOODLE_ERROR_MESSAGES.MOODLE_NOT_CONFIGURED };
+    }
+    try {
+      const targets = await getMoodlePublishTargets({ baseUrl: stored.baseUrl, token: stored.token });
+      if (targets.siteName !== stored.siteName || targets.supportsDirectPublish !== stored.supportsDirectPublish) {
+        try {
+          academicStorage.saveMoodleConfig({
+            baseUrl: stored.baseUrl,
+            siteName: targets.siteName || stored.siteName,
+            supportsDirectPublish: Boolean(targets.supportsDirectPublish)
+          });
+        } catch {
+          // Mantener respuesta aunque falle la actualización en caché de metadatos.
+        }
+      }
+      return targets;
+    } catch (error) {
+      const code = typeof error?.code === 'string' && Object.hasOwn(MOODLE_ERROR_MESSAGES, error.code)
+        ? error.code
+        : 'MOODLE_NETWORK_ERROR';
+      return { status: 'error', code, message: MOODLE_ERROR_MESSAGES[code] };
     }
   });
 

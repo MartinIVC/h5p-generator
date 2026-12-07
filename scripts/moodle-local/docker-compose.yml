@@ -24,6 +24,7 @@ services:
       - "127.0.0.1:8088:80"
     volumes:
       - ./moodle-src:/var/www/html
+      - ../../moodle-plugin/local_h5pgenerator:/var/www/html/local/h5pgenerator:ro
       - moodledata:/var/www/moodledata
       - ./99-moodle.ini:/usr/local/etc/php/conf.d/99-moodle.ini:ro
     environment:

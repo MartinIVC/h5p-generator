@@ -46,10 +46,11 @@ contextBridge.exposeInMainWorld('academicAPI', {
   verifyApiKey: (apiKey) => ipcRenderer.invoke('llm:verify-key', apiKey),
   removeApiKey: () => ipcRenderer.invoke('academic:removeApiKey'),
 
-  // Conexión segura con Moodle (Archivos privados)
+  // Conexión segura con Moodle (Archivos privados y publicación directa en cursos/unidades)
   getMoodleConfigStatus: () => ipcRenderer.invoke('moodle:get-config-status'),
   saveMoodleConfig: (config) => ipcRenderer.invoke('moodle:save-config', config),
   verifyMoodleConnection: (candidate) => ipcRenderer.invoke('moodle:verify-connection', candidate),
+  getMoodlePublishTargets: () => ipcRenderer.invoke('moodle:get-publish-targets'),
   removeMoodleConfig: () => ipcRenderer.invoke('moodle:remove-config'),
 
   // Notificaciones del sistema

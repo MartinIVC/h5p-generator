@@ -2365,6 +2365,13 @@ select.form-control option {
   word-break: break-all;
 }
 
+.moodle-capability-note {
+  margin: -0.35rem 0 0;
+  font-size: 0.81rem;
+  color: var(--md-sys-color-on-surface-variant);
+  line-height: 1.4;
+}
+
 .moodle-guide-box {
   margin-top: 0.45rem;
   padding: 0.55rem 0.85rem;

@@ -69,8 +69,34 @@ function validSave(value) {
 }
 
 function validExportMoodle(value) {
-  if (!objectWithKeys(value, ['packageId', 'suggestedName'])) return false;
-  return validSave(value);
+  if (!objectWithKeys(
+    value,
+    ['packageId', 'suggestedName'],
+    ['destination', 'courseId', 'sectionNum', 'activityName', 'visible']
+  )) {
+    return false;
+  }
+  if (!validSave({ packageId: value.packageId, suggestedName: value.suggestedName })) {
+    return false;
+  }
+  const dest = value.destination === undefined ? 'private_files' : value.destination;
+  if (dest === 'private_files') {
+    return value.courseId === undefined && value.sectionNum === undefined &&
+      value.activityName === undefined && value.visible === undefined;
+  }
+  if (dest === 'course_section') {
+    if (!Number.isSafeInteger(value.courseId) || value.courseId <= 0) return false;
+    if (!Number.isSafeInteger(value.sectionNum) || value.sectionNum < 0 || value.sectionNum > 500) return false;
+    if (value.activityName !== undefined) {
+      if (typeof value.activityName !== 'string' || value.activityName.trim().length === 0 ||
+          value.activityName.length > 255 || /[\x00-\x1f\x7f]/.test(value.activityName)) {
+        return false;
+      }
+    }
+    if (value.visible !== undefined && typeof value.visible !== 'boolean') return false;
+    return true;
+  }
+  return false;
 }
 
 function validRecordId(value) {

@@ -16,18 +16,42 @@ $userrole = $DB->get_record('role', ['shortname' => 'user'], '*', MUST_EXIST);
 $sysctx = context_system::instance();
 assign_capability('moodle/webservice:createtoken', CAP_ALLOW, $userrole->id, $sysctx->id, true);
 
-// 3. Crear curso de demostración si no existe
-$course = $DB->get_record('course', ['shortname' => 'INF421-DEMO']);
-if (!$course) {
-    $coursedata = new stdClass();
-    $coursedata->fullname = 'INF-421 Demo Generador H5P';
-    $coursedata->shortname = 'INF421-DEMO';
-    $coursedata->category = 1;
-    $coursedata->format = 'topics';
-    $coursedata->enablecompletion = 1;
-    $coursedata->visible = 1;
-    $course = create_course($coursedata);
+// 3. Crear cursos de demostración con unidades nombradas si no existen
+function ensure_demo_course($shortname, $fullname, array $unitnames) {
+    global $DB;
+    $course = $DB->get_record('course', ['shortname' => $shortname]);
+    if (!$course) {
+        $coursedata = new stdClass();
+        $coursedata->fullname = $fullname;
+        $coursedata->shortname = $shortname;
+        $coursedata->category = 1;
+        $coursedata->format = 'topics';
+        $coursedata->numsections = count($unitnames);
+        $coursedata->enablecompletion = 1;
+        $coursedata->visible = 1;
+        $course = create_course($coursedata);
+    }
+    course_create_sections_if_missing($course, range(0, count($unitnames)));
+    foreach ($unitnames as $idx => $label) {
+        $secnum = $idx + 1;
+        $sec = $DB->get_record('course_sections', ['course' => $course->id, 'section' => $secnum]);
+        if ($sec && (empty($sec->name) || trim($sec->name) === '')) {
+            $DB->set_field('course_sections', 'name', $label, ['id' => $sec->id]);
+        }
+    }
+    rebuild_course_cache($course->id, true);
+    return $course;
 }
+
+$course = ensure_demo_course('INF421-DEMO', 'INF-421 Módulo Integrador (Demo H5P)', [
+    'Unidad 1: Fundamentos y Diagnóstico',
+    'Unidad 2: Seguridad y Respaldos',
+    'Unidad 3: Evaluación Integradora',
+]);
+$course2 = ensure_demo_course('INF310-DEMO', 'INF-310 Ingeniería de Software', [
+    'Unidad 1: Requisitos y Arquitectura',
+    'Unidad 2: Pruebas y Calidad',
+]);
 
 function ensure_local_user($username, $password, $firstname, $lastname, $email) {
     global $DB;
@@ -49,16 +73,18 @@ function ensure_local_user($username, $password, $firstname, $lastname, $email) 
     return $u;
 }
 
-// 4. Crear usuario docente y estudiante, matricularlos en el curso
+// 4. Crear usuario docente y estudiante, matricularlos en los cursos
 $teacher = ensure_local_user('docente_prueba', 'DocenteH5P17!', 'Docente', 'Prueba', 'docente@example.local');
 $student = ensure_local_user('estudiante_prueba', 'EstudianteH5P17!', 'Estudiante', 'Prueba', 'estudiante@example.local');
 
 $manual = enrol_get_plugin('manual');
-$enrolinstance = $DB->get_record('enrol', ['courseid' => $course->id, 'enrol' => 'manual'], '*', MUST_EXIST);
 $teacherRole = $DB->get_record('role', ['shortname' => 'editingteacher'], '*', MUST_EXIST);
 $studentRole = $DB->get_record('role', ['shortname' => 'student'], '*', MUST_EXIST);
-$manual->enrol_user($enrolinstance, $teacher->id, $teacherRole->id);
-$manual->enrol_user($enrolinstance, $student->id, $studentRole->id);
+foreach ([$course, $course2] as $c) {
+    $enrolinstance = $DB->get_record('enrol', ['courseid' => $c->id, 'enrol' => 'manual'], '*', MUST_EXIST);
+    $manual->enrol_user($enrolinstance, $teacher->id, $teacherRole->id);
+    $manual->enrol_user($enrolinstance, $student->id, $studentRole->id);
+}
 
 // 5. Precargar las 36 bibliotecas H5P desde los paquetes semilla (si están presentes en /tmp/h5p_seed)
 $seedfiles = glob('/tmp/h5p_seed/*.h5p');

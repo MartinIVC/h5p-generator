@@ -29,6 +29,7 @@
     moodleBaseUrl: '',
     moodleMaskedToken: '',
     moodleSiteName: '',
+    moodleSupportsDirectPublish: false,
     moodleStorageError: false,
     notificationsEnabled: true,
     notificationsSupported: true,
@@ -37,6 +38,7 @@
     isEditingMoodle: false,
     isConfirmingRemoveMoodle: false,
     verifiedMoodleSiteName: '',
+    verifiedMoodleSupportsDirectPublish: null,
     onSuccessCallback: null,
     onMoodleSuccessCallback: null,
     listeners: []
@@ -228,12 +230,14 @@
         state.moodleBaseUrl = res.baseUrl || '';
         state.moodleMaskedToken = res.maskedToken || '';
         state.moodleSiteName = res.siteName || '';
+        state.moodleSupportsDirectPublish = Boolean(res.supportsDirectPublish);
         state.moodleStorageError = false;
       } else {
         state.moodleConfigured = false;
         state.moodleBaseUrl = '';
         state.moodleMaskedToken = '';
         state.moodleSiteName = '';
+        state.moodleSupportsDirectPublish = false;
         state.moodleStorageError = res?.code === 'SECURE_STORAGE_UNAVAILABLE';
       }
     } catch {
@@ -241,6 +245,7 @@
       state.moodleBaseUrl = '';
       state.moodleMaskedToken = '';
       state.moodleSiteName = '';
+      state.moodleSupportsDirectPublish = false;
       state.moodleStorageError = true;
     }
   }
@@ -253,6 +258,7 @@
     state.isEditingKey = !state.hasKey;
     state.isEditingMoodle = !state.moodleConfigured;
     state.verifiedMoodleSiteName = state.moodleSiteName || '';
+    state.verifiedMoodleSupportsDirectPublish = null;
     renderSettingsModal('general');
   }
 
@@ -583,6 +589,9 @@
       const badgeLabel = state.moodleSiteName
         ? `Conectado a ${state.moodleSiteName}`
         : 'Conexión con Moodle guardada';
+      const capabilityNote = state.moodleSupportsDirectPublish
+        ? 'Publicación directa en cursos y unidades disponible (+ Archivos privados).'
+        : 'Modo estándar: envío a Archivos privados de Moodle.';
       moodleContentHTML = `
         <div class="api-key-configured-card">
           <div class="api-key-status-row">
@@ -596,6 +605,7 @@
             <code class="api-key-masked">${escapeHtml(state.moodleMaskedToken)}</code>
           </div>
           <p class="moodle-url-display">${escapeHtml(state.moodleBaseUrl)}</p>
+          <p class="moodle-capability-note">${escapeHtml(capabilityNote)}</p>
           <div class="api-key-card-actions">
             <button type="button" class="btn-secondary" id="btn-verify-moodle">Probar conexión</button>
             <button type="button" class="btn-secondary" id="btn-change-moodle">Cambiar</button>
@@ -1193,11 +1203,28 @@
           const res = await api.verifyMoodleConnection(Object.keys(payload).length > 0 ? payload : null);
           if (res?.status === 'ok') {
             state.verifiedMoodleSiteName = res.siteName || '';
+            state.verifiedMoodleSupportsDirectPublish = Boolean(res.supportsDirectPublish);
+            const modeText = res.supportsDirectPublish
+              ? 'Publicación directa en cursos/unidades y Archivos privados disponibles.'
+              : 'Archivos privados disponibles.';
             const label = res.siteName
-              ? `Conexión verificada con ${res.siteName}${res.release ? ` (Moodle ${res.release.split(' ')[0]})` : ''}. Archivos privados disponibles.`
-              : 'Conexión con Moodle verificada. Archivos privados disponibles.';
+              ? `Conexión verificada con ${res.siteName}${res.release ? ` (Moodle ${res.release.split(' ')[0]})` : ''}. ${modeText}`
+              : `Conexión con Moodle verificada. ${modeText}`;
             moodleStatusEl.className = 'api-key-verification api-key-verification-success';
             setLiveStatus(moodleStatusEl, label, false);
+            // Si estamos en tarjeta guardada, persistir el nuevo modo detectado sin exigir reingresar token.
+            if (!moodleUrlInput && state.moodleConfigured && state.moodleSupportsDirectPublish !== Boolean(res.supportsDirectPublish)) {
+              api.saveMoodleConfig({
+                baseUrl: state.moodleBaseUrl,
+                siteName: res.siteName || state.moodleSiteName,
+                supportsDirectPublish: Boolean(res.supportsDirectPublish)
+              }).then(saved => {
+                if (saved?.status === 'ok') {
+                  state.moodleSiteName = saved.siteName || state.moodleSiteName;
+                  state.moodleSupportsDirectPublish = Boolean(saved.supportsDirectPublish);
+                }
+              }).catch(() => {});
+            }
           } else {
             moodleStatusEl.className = 'api-key-verification api-key-verification-error';
             setLiveStatus(moodleStatusEl, res?.message || 'No se pudo comprobar la conexión con Moodle.', true);
@@ -1243,6 +1270,9 @@
         }
         try {
           const payload = { baseUrl: rawUrl, siteName: state.verifiedMoodleSiteName || state.moodleSiteName || '' };
+          if (typeof state.verifiedMoodleSupportsDirectPublish === 'boolean') {
+            payload.supportsDirectPublish = state.verifiedMoodleSupportsDirectPublish;
+          }
           if (rawToken) payload.token = rawToken;
           const res = await api.saveMoodleConfig(payload);
           if (res?.status !== 'ok') {
@@ -1257,6 +1287,8 @@
           state.moodleBaseUrl = res.baseUrl || '';
           state.moodleMaskedToken = res.maskedToken || '';
           state.moodleSiteName = res.siteName || '';
+          state.moodleSupportsDirectPublish = Boolean(res.supportsDirectPublish);
+          state.verifiedMoodleSupportsDirectPublish = null;
           state.moodleStorageError = false;
           state.isEditingMoodle = false;
 
@@ -1331,11 +1363,13 @@
     hasApiKey: () => state.hasKey,
     getApiKeyStatus: () => ({ hasKey: state.hasKey, maskedKey: state.maskedKey }),
     isMoodleConfigured: () => state.moodleConfigured,
+    supportsMoodleDirectPublish: () => Boolean(state.moodleSupportsDirectPublish),
     getMoodleConfigStatus: () => ({
       configured: state.moodleConfigured,
       baseUrl: state.moodleBaseUrl,
       maskedToken: state.moodleMaskedToken,
-      siteName: state.moodleSiteName
+      siteName: state.moodleSiteName,
+      supportsDirectPublish: Boolean(state.moodleSupportsDirectPublish)
     }),
     onStatusChange: (callback) => {
       if (typeof callback === 'function') {

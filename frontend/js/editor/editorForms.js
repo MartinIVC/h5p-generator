@@ -1081,7 +1081,11 @@
     const canConfirm = !fieldsLocked && issues.length === 0 && state.saveState !== 'error';
     const showSaveFile = approved && !isExported && state.exportState !== 'preparing';
     const showExportMoodle = showSaveFile;
-    const showOpenMoodle = Boolean(state.lastMoodleExport?.privateFilesUrl);
+    const openMoodleUrl = state.lastMoodleExport?.activityUrl || state.lastMoodleExport?.privateFilesUrl || '';
+    const showOpenMoodle = Boolean(openMoodleUrl);
+    const openMoodleLabel = state.lastMoodleExport?.mode === 'course_section'
+      ? 'Abrir actividad en Moodle ↗'
+      : 'Abrir Archivos privados ↗';
     const showReveal = Boolean(state.lastExportedProject?.projectId);
     const showCreateAnother = isExported || state.exportState === 'exported_warning';
     const isPreparing = state.exportState === 'preparing';
@@ -1191,7 +1195,7 @@
           </div>
           <div class="editor-footer-right">
             <button type="button" class="btn-secondary${showOpenMoodle ? '' : ' hidden'}" id="btn-editor-open-moodle" data-action="open-moodle-files" ${locked ? 'disabled' : ''}>
-              Abrir Archivos privados ↗
+              ${escapeHtml(openMoodleLabel)}
             </button>
             <button type="button" class="btn-secondary${showReveal ? '' : ' hidden'}" id="btn-editor-reveal-file" data-action="reveal-file" ${locked ? 'disabled' : ''}>
               Ver en carpeta
@@ -1653,7 +1657,11 @@
       exportMoodleBtn.textContent = isUploadingMoodle ? 'Enviando a Moodle…' : 'Enviar a Moodle';
     }
     if (openMoodleBtn) {
-      openMoodleBtn.classList.toggle('hidden', !state.lastMoodleExport?.privateFilesUrl);
+      const targetMoodleUrl = state.lastMoodleExport?.activityUrl || state.lastMoodleExport?.privateFilesUrl || '';
+      openMoodleBtn.classList.toggle('hidden', !targetMoodleUrl);
+      openMoodleBtn.textContent = state.lastMoodleExport?.mode === 'course_section'
+        ? 'Abrir actividad en Moodle ↗'
+        : 'Abrir Archivos privados ↗';
       openMoodleBtn.disabled = locked;
     }
     if (saveFileBtn) {

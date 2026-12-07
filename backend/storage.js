@@ -1131,23 +1131,24 @@ class AcademicStorage {
     const data = this._readData();
     const cfg = data.settings?.moodleConfig;
     if (!cfg || typeof cfg !== 'object' || !cfg.baseUrl || !cfg.token) {
-      return { configured: false, baseUrl: '', maskedToken: '', siteName: '' };
+      return { configured: false, baseUrl: '', maskedToken: '', siteName: '', supportsDirectPublish: false };
     }
     const decryptedToken = this._decryptString(cfg.token);
     if (!decryptedToken) {
-      return { configured: false, baseUrl: '', maskedToken: '', siteName: '' };
+      return { configured: false, baseUrl: '', maskedToken: '', siteName: '', supportsDirectPublish: false };
     }
     return {
       configured: true,
       baseUrl: String(cfg.baseUrl),
       maskedToken: this._maskApiKey(decryptedToken),
-      siteName: typeof cfg.siteName === 'string' ? cfg.siteName : ''
+      siteName: typeof cfg.siteName === 'string' ? cfg.siteName : '',
+      supportsDirectPublish: Boolean(cfg.supportsDirectPublish)
     };
   }
 
   /**
    * Obtiene las credenciales descifradas de Moodle exclusivamente para uso del proceso principal.
-   * @returns {{ baseUrl: string, token: string, siteName: string } | null}
+   * @returns {{ baseUrl: string, token: string, siteName: string, supportsDirectPublish: boolean } | null}
    */
   getMoodleCredentials() {
     const data = this._readData();
@@ -1160,7 +1161,8 @@ class AcademicStorage {
     return {
       baseUrl: normalizeMoodleBaseUrl(cfg.baseUrl),
       token: decryptedToken,
-      siteName: typeof cfg.siteName === 'string' ? cfg.siteName : ''
+      siteName: typeof cfg.siteName === 'string' ? cfg.siteName : '',
+      supportsDirectPublish: Boolean(cfg.supportsDirectPublish)
     };
   }
 
@@ -1168,7 +1170,7 @@ class AcademicStorage {
    * Guarda de forma cifrada (safeStorage) la URL y token personal de Moodle.
    * Permite omitir `token` únicamente si ya existe uno guardado para conservarlo.
    */
-  saveMoodleConfig({ baseUrl, token, siteName = '' } = {}) {
+  saveMoodleConfig({ baseUrl, token, siteName = '', supportsDirectPublish } = {}) {
     const normalizedUrl = normalizeMoodleBaseUrl(baseUrl);
     const data = this._readData();
     if (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings)) {
@@ -1194,11 +1196,15 @@ class AcademicStorage {
     const cleanSiteName = typeof siteName === 'string'
       ? siteName.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 140)
       : '';
+    const directPublishFlag = typeof supportsDirectPublish === 'boolean'
+      ? supportsDirectPublish
+      : Boolean(data.settings.moodleConfig?.supportsDirectPublish);
 
     data.settings.moodleConfig = {
       baseUrl: normalizedUrl,
       token: encryptedToken,
       siteName: cleanSiteName,
+      supportsDirectPublish: directPublishFlag,
       updatedAt: new Date().toISOString()
     };
     this._writeData(data);
@@ -1207,7 +1213,8 @@ class AcademicStorage {
       configured: true,
       baseUrl: normalizedUrl,
       maskedToken: this._maskApiKey(plainToken),
-      siteName: cleanSiteName
+      siteName: cleanSiteName,
+      supportsDirectPublish: directPublishFlag
     };
   }
 
@@ -1220,7 +1227,7 @@ class AcademicStorage {
       delete data.settings.moodleConfig;
       this._writeData(data);
     }
-    return { configured: false, baseUrl: '', maskedToken: '', siteName: '' };
+    return { configured: false, baseUrl: '', maskedToken: '', siteName: '', supportsDirectPublish: false };
   }
 }
 

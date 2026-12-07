@@ -8,7 +8,7 @@ const { generateQuestionsFromChunk, regenerateSingleActivityItem, MAX_SOURCE_CHA
 const { normalizeSpanishWord } = require('../../backend/activityValidation');
 const { ACTIVITY_SPECS, resolveActivityType, isValidActivityCount } = require('../../backend/prompts');
 const { writeH5PFile } = require('../../backend/h5pPacker');
-const { uploadH5PToMoodlePrivateFiles, MOODLE_ERROR_MESSAGES } = require('../../backend/moodleClient');
+const { uploadH5PToMoodlePrivateFiles, publishH5PToMoodleCourse, MOODLE_ERROR_MESSAGES } = require('../../backend/moodleClient');
 const { buildReadOnlyTraceability } = require('../../backend/evidence');
 const { RAG_LIMITS, computeTotalRawChars, selectContextForGeneration } = require('../../backend/rag/contextSelector');
 const { EDITABLE_ACTIVITY_TYPES, getFormatAdapter } = require('../../backend/editor/formatAdapters');
@@ -81,10 +81,11 @@ const NATIVE_NOTIFICATIONS = {
   EDITABLE_READY: 'Actividad H5P lista para revisar.',
   GENERATION_ERROR: 'No se pudo completar la generación H5P.',
   SAVE_COMPLETE: 'Archivo H5P guardado.',
-  MOODLE_EXPORT_COMPLETE: 'Actividad H5P enviada a tus Archivos privados de Moodle.'
+  MOODLE_EXPORT_COMPLETE: 'Actividad H5P enviada a tus Archivos privados de Moodle.',
+  MOODLE_PUBLISH_COMPLETE: 'Actividad H5P publicada en tu curso de Moodle.'
 };
 
-function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, generate = generateQuestionsFromChunk, regenerateSingleItem = regenerateSingleActivityItem, uploadToMoodle = uploadH5PToMoodlePrivateFiles, WorkerClass = Worker, RagWorkerClass = Worker, ragOptions = null, fileSystem = fs, notify = () => {}, editor = null }) {
+function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, generate = generateQuestionsFromChunk, regenerateSingleItem = regenerateSingleActivityItem, uploadToMoodle = uploadH5PToMoodlePrivateFiles, publishToMoodleCourse = publishH5PToMoodleCourse, WorkerClass = Worker, RagWorkerClass = Worker, ragOptions = null, fileSystem = fs, notify = () => {}, editor = null }) {
   const sessions = new WeakMap();
   editor?.onSessionInvalidated?.((editorSession, reason) => {
     const winSession = sessions.get(editorSession.sender);
@@ -695,16 +696,53 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       return fail('MOODLE_NOT_CONFIGURED');
     }
 
+    const destination = request.destination === 'course_section' ? 'course_section' : 'private_files';
+
     session.busy = true;
     const requestAbort = new AbortController();
     session.requestAbort = requestAbort;
     try {
+      const combinedSignal = AbortSignal.any([session.abort.signal, requestAbort.signal]);
+
+      if (destination === 'course_section') {
+        const published = await publishToMoodleCourse({
+          baseUrl: creds.baseUrl,
+          token: creds.token,
+          bytes: pkg.bytes,
+          fileName: request.suggestedName,
+          courseId: request.courseId,
+          sectionNum: request.sectionNum,
+          activityName: request.activityName || request.suggestedName,
+          visible: request.visible !== false,
+          signal: combinedSignal
+        });
+        if (requestAbort.signal.aborted && !session.closed) return fail('MOODLE_CANCELLED');
+        if (session.closed || sender.isDestroyed()) return fail('NOT_FOUND');
+
+        sendNativeNotification(event, NATIVE_NOTIFICATIONS.MOODLE_PUBLISH_COMPLETE);
+        return {
+          status: 'ok',
+          mode: 'course_section',
+          fileName: published.fileName,
+          baseUrl: published.baseUrl,
+          cmid: published.cmid,
+          instanceId: published.instanceId,
+          courseId: published.courseId,
+          sectionNum: published.sectionNum,
+          activityName: published.activityName,
+          visible: published.visible,
+          activityUrl: published.activityUrl,
+          courseUrl: published.courseUrl,
+          siteName: creds.siteName || ''
+        };
+      }
+
       const uploaded = await uploadToMoodle({
         baseUrl: creds.baseUrl,
         token: creds.token,
         bytes: pkg.bytes,
         fileName: request.suggestedName,
-        signal: AbortSignal.any([session.abort.signal, requestAbort.signal])
+        signal: combinedSignal
       });
       if (requestAbort.signal.aborted && !session.closed) return fail('MOODLE_CANCELLED');
       if (session.closed || sender.isDestroyed()) return fail('NOT_FOUND');
@@ -712,6 +750,7 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       sendNativeNotification(event, NATIVE_NOTIFICATIONS.MOODLE_EXPORT_COMPLETE);
       return {
         status: 'ok',
+        mode: 'private_files',
         fileName: uploaded.fileName,
         baseUrl: uploaded.baseUrl,
         privateFilesUrl: uploaded.privateFilesUrl,
