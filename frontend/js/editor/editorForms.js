@@ -1081,6 +1081,16 @@
     const canConfirm = !fieldsLocked && issues.length === 0 && state.saveState !== 'error';
     const showSaveFile = approved && !isExported && state.exportState !== 'preparing';
     const showReveal = Boolean(state.lastExportedProject?.projectId);
+    const showCreateAnother = isExported || state.exportState === 'exported_warning';
+    const isPreparing = state.exportState === 'preparing';
+    const isSavingFile = state.exportState === 'saving_file';
+    const showProgress = isPreparing || isSavingFile;
+    const progressText = isPreparing
+      ? (state.exportMessage || 'Revisión confirmada. Empaquetando actividad H5P…')
+      : isSavingFile
+        ? (state.exportMessage || 'Elige dónde guardar el archivo H5P…')
+        : '';
+    const showStatusMessage = !showProgress && Boolean(state.exportMessage);
     const prepareLabel = state.exportState === 'error'
       ? 'Reintentar empaquetado'
       : approved
@@ -1092,7 +1102,7 @@
       : ' is-single-item';
 
     return `
-      <section class="upcoming-step-card editor-panel-card${state.isCompact ? ' is-compact' : ''}${layoutClasses}" id="editor-panel-card" aria-labelledby="editor-panel-title">
+      <section class="upcoming-step-card editor-panel-card${state.isCompact ? ' is-compact' : ''}${layoutClasses}" id="editor-panel-card" aria-labelledby="editor-panel-title" aria-busy="${locked ? 'true' : 'false'}">
         <header class="editor-panel-header">
           <div class="editor-header-top">
             <div>
@@ -1152,10 +1162,10 @@
           </aside>
         </div>
 
-        <div id="editor-progress-banner" class="generation-progress-banner${state.exportState === 'preparing' ? '' : ' hidden'}" role="status" aria-live="polite" aria-atomic="true" aria-hidden="${state.exportState === 'preparing' ? 'false' : 'true'}">
+        <div id="editor-progress-banner" class="generation-progress-banner${showProgress ? '' : ' hidden'}" role="status" aria-live="polite" aria-atomic="true" aria-hidden="${showProgress ? 'false' : 'true'}">
           <span class="generation-spinner" aria-hidden="true"></span>
-          <span id="editor-progress-step">${state.exportState === 'preparing' ? 'Revisión confirmada. Empaquetando actividad H5P…' : ''}</span>
-          <button type="button" class="btn-secondary btn-cancel-generation" id="btn-editor-cancel-prepare" data-action="cancel-prepare" ${state.exportState === 'preparing' ? '' : 'disabled'}>Cancelar</button>
+          <span id="editor-progress-step">${escapeHtml(progressText)}</span>
+          <button type="button" class="btn-secondary btn-cancel-generation${isPreparing ? '' : ' hidden'}" id="btn-editor-cancel-prepare" data-action="cancel-prepare" ${isPreparing ? '' : 'disabled'}>Cancelar</button>
         </div>
 
         <p
@@ -1164,8 +1174,8 @@
           role="${state.exportTone === 'error' ? 'alert' : 'status'}"
           aria-live="${state.exportTone === 'error' ? 'assertive' : 'polite'}"
           aria-atomic="true"
-          ${state.exportMessage ? `data-state="${escapeHtml(state.exportTone)}"` : ''}
-        >${escapeHtml(state.exportMessage || '')}</p>
+          ${showStatusMessage ? `data-state="${escapeHtml(state.exportTone)}"` : ''}
+        >${showStatusMessage ? escapeHtml(state.exportMessage) : ''}</p>
 
         <footer class="upcoming-step-actions editor-footer-actions">
           <div class="editor-footer-left">
@@ -1176,6 +1186,9 @@
           <div class="editor-footer-right">
             <button type="button" class="btn-secondary${showReveal ? '' : ' hidden'}" id="btn-editor-reveal-file" data-action="reveal-file" ${locked ? 'disabled' : ''}>
               Ver en carpeta
+            </button>
+            <button type="button" class="${isExported ? 'btn-primary' : 'btn-secondary'}${showCreateAnother ? '' : ' hidden'}" id="btn-editor-create-another" data-action="create-another" ${locked ? 'disabled' : ''}>
+              Crear otra actividad
             </button>
             <button type="button" class="btn-secondary${showSaveFile ? '' : ' hidden'}" id="btn-editor-save-file" data-action="save-file" ${locked ? 'disabled' : ''}>
               Guardar archivo H5P
@@ -1554,22 +1567,34 @@
       });
     }
 
+    const panelCard = container.querySelector('#editor-panel-card');
+    if (panelCard) panelCard.setAttribute('aria-busy', String(locked));
+
     // Progress banner
     const progressBanner = container.querySelector('#editor-progress-banner');
     const progressStep = container.querySelector('#editor-progress-step');
     const cancelBtn = container.querySelector('#btn-editor-cancel-prepare');
+    const isPreparing = state.exportState === 'preparing';
+    const isSavingFile = state.exportState === 'saving_file';
+    const showProgress = isPreparing || isSavingFile;
     if (progressBanner && progressStep) {
-      const isPreparing = state.exportState === 'preparing';
-      progressBanner.classList.toggle('hidden', !isPreparing);
-      progressBanner.setAttribute('aria-hidden', String(!isPreparing));
-      progressStep.textContent = isPreparing ? (state.exportMessage || 'Revisión confirmada. Empaquetando actividad H5P…') : '';
-      if (cancelBtn) cancelBtn.disabled = !isPreparing;
+      progressBanner.classList.toggle('hidden', !showProgress);
+      progressBanner.setAttribute('aria-hidden', String(!showProgress));
+      progressStep.textContent = isPreparing
+        ? (state.exportMessage || 'Revisión confirmada. Empaquetando actividad H5P…')
+        : isSavingFile
+          ? (state.exportMessage || 'Elige dónde guardar el archivo H5P…')
+          : '';
+      if (cancelBtn) {
+        cancelBtn.classList.toggle('hidden', !isPreparing);
+        cancelBtn.disabled = !isPreparing;
+      }
     }
 
     // Status banner
     const statusBanner = container.querySelector('#editor-status-banner');
     if (statusBanner) {
-      const showBanner = state.exportState !== 'preparing' && Boolean(state.exportMessage);
+      const showBanner = !showProgress && Boolean(state.exportMessage);
       const isError = state.exportTone === 'error';
       statusBanner.setAttribute('role', isError ? 'alert' : 'status');
       statusBanner.setAttribute('aria-live', isError ? 'assertive' : 'polite');
@@ -1587,9 +1612,11 @@
     const fieldsLocked = locked || isExported;
     const approved = State.isReviewApproved(state);
     const canConfirm = !fieldsLocked && issues.length === 0 && state.saveState !== 'error';
+    const showCreateAnother = isExported || state.exportState === 'exported_warning';
     const confirmBtn = container.querySelector('#btn-editor-confirm-prepare');
     const saveFileBtn = container.querySelector('#btn-editor-save-file');
     const revealBtn = container.querySelector('#btn-editor-reveal-file');
+    const createAnotherBtn = container.querySelector('#btn-editor-create-another');
     const backBtn = container.querySelector('#btn-editor-back-config');
 
     if (confirmBtn) {
@@ -1610,6 +1637,12 @@
     if (revealBtn) {
       revealBtn.classList.toggle('hidden', !state.lastExportedProject?.projectId);
       revealBtn.disabled = locked;
+    }
+    if (createAnotherBtn) {
+      createAnotherBtn.classList.toggle('hidden', !showCreateAnother);
+      createAnotherBtn.classList.toggle('btn-primary', isExported);
+      createAnotherBtn.classList.toggle('btn-secondary', !isExported);
+      createAnotherBtn.disabled = locked;
     }
     if (backBtn) {
       backBtn.disabled = locked;

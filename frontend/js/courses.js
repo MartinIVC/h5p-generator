@@ -527,6 +527,9 @@
     await loadDrafts();
     window.editorManager.mountSession(opened, {
       origin,
+      onCreateAnother: ({ courseId: nextCourseId } = {}) => {
+        startProjectCreation(nextCourseId || resolvedCourseId || 'unassigned', null);
+      },
       onBack: async ({ courseId: nextCourseId }) => {
         await window.editorManager.closeSession({ flushFirst: true });
         if (origin === 'project' && (nextCourseId || resolvedCourseId)) {
@@ -592,6 +595,7 @@
     document.dispatchEvent(new CustomEvent('h5p:start-project-creation', {
       detail: { courseId: state.activeCourseId, draft }
     }));
+    document.getElementById('btn-trigger-upload')?.focus();
   }
 
   /**

@@ -1503,6 +1503,9 @@
         window.editorManager.mountSession(sessionDto, {
           origin: 'wizard',
           onBack: returnFromEditorToConfig,
+          onCreateAnother: ({ courseId } = {}) => {
+            window.coursesManager?.startProjectCreation?.(courseId || state.courseId || 'unassigned', null);
+          },
           liveSourceNames: state.files.map(file => file?.name).filter(Boolean),
           getActiveDocumentIds: () => state.files.map(file => getInspectionId(file)).filter(Boolean),
           onOpenSource: openSourceFromLoadedFiles
@@ -1912,8 +1915,11 @@
           const result = await window.academicAPI.saveH5PFile({
             packageId: saveContext.packageId, suggestedName, courseId: saveContext.courseId
           });
-          const savedMessage = result?.projectSaved ? 'Archivo H5P guardado y añadido a tus proyectos.' :
-            'Archivo H5P guardado. Aviso: no se pudo añadir a tus proyectos.';
+          const savedFileLabel = typeof result?.fileName === 'string' && result.fileName.trim() ? `«${result.fileName.trim()}»` : 'el archivo H5P';
+          const savedFolderLabel = typeof result?.folderName === 'string' && result.folderName.trim() ? ` en la carpeta «${result.folderName.trim()}»` : '';
+          const savedMessage = result?.projectSaved
+            ? `Archivo ${savedFileLabel} guardado${savedFolderLabel} y registrado en tus proyectos.`
+            : `Archivo ${savedFileLabel} guardado${savedFolderLabel}. Aviso: no se pudo registrar en tus proyectos.`;
           const savedTone = result?.projectSaved ? 'success' : 'warning';
           if (!isCurrent()) {
             if (result?.status === 'ok') window.uiMessage?.(savedMessage, savedTone);

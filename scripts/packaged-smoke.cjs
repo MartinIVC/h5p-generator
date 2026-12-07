@@ -611,9 +611,14 @@ async function run() {
   await waitFor('!document.getElementById("btn-editor-save-file").classList.contains("hidden")');
   dialogMode = 'ok';
   await evaluate('document.getElementById("btn-editor-save-file").click()');
-  await waitFor('document.getElementById("editor-status-banner").textContent.includes("guardado y añadido")');
+  await waitFor('document.getElementById("editor-status-banner").textContent.includes("registrado en tus proyectos")');
+  const directSavedMsg = await evaluate('document.getElementById("editor-status-banner").textContent');
+  assert.match(directSavedMsg, /output\.h5p/);
+  assert.match(directSavedMsg, new RegExp(path.basename(directory).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.equal(directSavedMsg.includes(directory), false);
   // H5P-22: botón "Ver en carpeta" en Paso 3 localiza el archivo recién guardado
   assert.equal(await evaluate('document.getElementById("btn-editor-reveal-file").classList.contains("hidden")'), false);
+  assert.equal(await evaluate('document.getElementById("btn-editor-create-another").classList.contains("hidden")'), false);
   const revealsBeforeDirect = revealedFiles.length;
   await evaluate('document.getElementById("btn-editor-reveal-file").click()');
   await waitFor(`true`);
@@ -632,9 +637,11 @@ async function run() {
   assert.equal(flashcardsContent.cards.length, 3);
   assert.equal(fs.readdirSync(directory).some(name => name.startsWith('.h5p-work-')), false);
 
-  // Iniciar nuevo flujo con ui.txt para probar navegación Tab, cancelación temprana/en vuelo y notificaciones H5P-27
-  await evaluate(`window.coursesManager.startProjectCreation('unassigned')`);
+  // H5P-9: "Crear otra actividad" reinicia limpio al Paso 1 conservando el ramo y moviendo el foco a #btn-trigger-upload
+  await evaluate('document.getElementById("btn-editor-create-another").click()');
   await waitFor('!document.getElementById("panel-upload").classList.contains("hidden")');
+  assert.equal(await evaluate('document.activeElement?.id'), 'btn-trigger-upload');
+  assert.equal(await evaluate('window.uploadManager.getAllFiles().length'), 0);
   await evaluate(`(() => {
     const transfer = new DataTransfer();
     transfer.items.add(new File(['Material sintético sobre integridad.'], 'ui.txt', {type:'text/plain', lastModified: 1700000000000}));
@@ -739,7 +746,7 @@ async function run() {
   assert.equal(nativeNotifications.length, 2);
   dialogMode = 'ok';
   await evaluate('document.getElementById("btn-editor-save-file").click()');
-  await waitFor('document.getElementById("editor-status-banner").textContent.includes("guardado y añadido")');
+  await waitFor('document.getElementById("editor-status-banner").textContent.includes("registrado en tus proyectos")');
   assert.equal(nativeNotifications.length, 3);
   assert.equal(nativeNotifications[2].body, 'Archivo H5P guardado.');
   assert.doesNotMatch(JSON.stringify(nativeNotifications), /synthetic-test-key|integridad|output\.h5p|ui\.txt|Tarjetas/i);
@@ -787,7 +794,10 @@ async function run() {
   await waitFor('document.getElementById("editor-status-banner").dataset.state === "warning"');
   const warning = await evaluate('document.getElementById("editor-status-banner").textContent');
   assert.match(warning, /guardado.*Aviso/);
-  assert.doesNotMatch(warning, /private|output/);
+  assert.match(warning, /output\.h5p/);
+  assert.match(warning, new RegExp(path.basename(directory).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(warning, /private/i);
+  assert.equal(warning.includes(directory), false);
   assert.ok(fs.existsSync(path.join(directory, 'output.h5p')));
   for (const [theme, ratios] of Object.entries(await measureContrast([['warning', '#editor-status-banner']]))) {
     assert.ok(ratios.warning >= 4.5, `Contraste de advertencia (${theme}): ${ratios.warning}`);
@@ -797,7 +807,9 @@ async function run() {
   let resolveSaveDialog;
   saveDialogGate = new Promise(resolve => { resolveSaveDialog = resolve; });
   await evaluate('document.getElementById("btn-editor-save-file").click()');
-  await waitFor('document.getElementById("editor-status-banner").dataset.state === "progress"');
+  await waitFor('!document.getElementById("editor-progress-banner").classList.contains("hidden") && document.getElementById("editor-panel-card").getAttribute("aria-busy") === "true"');
+  assert.equal(await evaluate('document.getElementById("btn-editor-cancel-prepare").classList.contains("hidden")'), true);
+  assert.equal(await evaluate('document.getElementById("editor-status-banner").textContent'), '');
   const nextDraft = await evaluate(`window.coursesManager.saveDraft({
     courseId: 'unassigned', prompt: 'Nuevo borrador', files: []
   })`);
@@ -807,7 +819,7 @@ async function run() {
     true;`);
   resolveSaveDialog({ filePath: path.join(directory, 'output.h5p') });
   saveDialogGate = null;
-  await waitFor('Array.from(document.querySelectorAll(".ui-message-text")).some(el => el.textContent.includes("guardado y añadido"))');
+  await waitFor('Array.from(document.querySelectorAll(".ui-message-text")).some(el => el.textContent.includes("registrado en tus proyectos"))');
   assert.ok((await invoke('getDrafts')).some(draft => draft.id === nextDraft.id));
   assert.equal(await evaluate('document.activeElement === window.h5pTestFocus'), true);
   assert.equal(await evaluate('window.uploadManager.getPrompt()'), 'Nuevo borrador');
@@ -1053,7 +1065,7 @@ async function run() {
   await evaluate('document.getElementById("btn-editor-confirm-prepare").click()');
   await waitFor('!document.getElementById("btn-editor-save-file").classList.contains("hidden")');
   await evaluate('document.getElementById("btn-editor-save-file").click()');
-  await waitFor('document.getElementById("editor-status-banner").dataset.state === "success" && document.getElementById("editor-status-banner").textContent.includes("guardado y añadido")');
+  await waitFor('document.getElementById("editor-status-banner").dataset.state === "success" && document.getElementById("editor-status-banner").textContent.includes("registrado en tus proyectos")');
 
   const qsZipPath = path.join(directory, 'questionset-edited.h5p');
   const qsZip = await JSZip.loadAsync(fs.readFileSync(qsZipPath));
