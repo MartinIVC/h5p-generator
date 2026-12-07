@@ -1489,17 +1489,6 @@ body {
   font-size: 0.95rem;
 }
 
-.badge-lumi-tag {
-  font-size: 0.7rem;
-  font-weight: 700;
-  padding: 0.15rem 0.45rem;
-  border-radius: 4px;
-  background-color: var(--md-sys-color-tertiary-container);
-  color: var(--md-sys-color-on-tertiary-container);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
 /* Proyectos del Ramo */
 .course-projects-section {
   display: flex;
@@ -2012,61 +2001,23 @@ select.form-control option {
   margin-top: 0.1rem;
 }
 
-/* Diálogo Lumi */
-.lumi-dialog-box {
-  max-width: 460px;
-}
-
-.lumi-dialog-body {
-  padding: 1.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  font-size: 0.95rem;
-  line-height: 1.5;
-  overflow-y: auto;
-  flex: 1;
-  min-height: 0;
-}
-
-.lumi-badge-hero {
-  display: inline-block;
-  align-self: flex-start;
-  font-size: 0.75rem;
-  font-weight: 700;
-  padding: 0.2rem 0.6rem;
-  border-radius: 4px;
-  background-color: var(--md-sys-color-tertiary-container);
-  color: var(--md-sys-color-on-tertiary-container);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.lumi-subtext {
-  font-size: 0.85rem;
-  color: var(--md-sys-color-on-surface-variant);
-}
-
 /* Scrollbars personalizados y discretos para modales */
 .settings-dialog-body,
 .modal-dialog-form,
-.confirm-dialog-body,
-.lumi-dialog-body {
+.confirm-dialog-body {
   scrollbar-width: thin;
   scrollbar-color: var(--md-sys-color-outline-variant) transparent;
 }
 
 .settings-dialog-body::-webkit-scrollbar,
 .modal-dialog-form::-webkit-scrollbar,
-.confirm-dialog-body::-webkit-scrollbar,
-.lumi-dialog-body::-webkit-scrollbar {
+.confirm-dialog-body::-webkit-scrollbar {
   width: 6px;
 }
 
 .settings-dialog-body::-webkit-scrollbar-thumb,
 .modal-dialog-form::-webkit-scrollbar-thumb,
-.confirm-dialog-body::-webkit-scrollbar-thumb,
-.lumi-dialog-body::-webkit-scrollbar-thumb {
+.confirm-dialog-body::-webkit-scrollbar-thumb {
   background-color: var(--md-sys-color-outline-variant);
   border-radius: 4px;
 }
