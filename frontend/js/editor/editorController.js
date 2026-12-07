@@ -173,6 +173,7 @@
     }
 
     function invalidatePreparedReview() {
+      state.lastMoodleExport = null;
       if (state.preparedPackage || state.exportState === 'ready' || state.exportState === 'error') {
         state.preparedPackage = null;
         if (state.exportState !== 'exported') {
@@ -911,7 +912,7 @@
         };
         state.exportState = 'ready';
         state.exportTone = 'success';
-        state.exportMessage = 'Revisión confirmada y archivo H5P preparado. Pulsa «Guardar archivo H5P» para elegir dónde guardarlo.';
+        state.exportMessage = 'Revisión confirmada y archivo H5P preparado. Puedes guardarlo en tu equipo o enviarlo directamente a Moodle.';
         syncIncremental();
         focusControl('#btn-editor-save-file');
       } catch {
@@ -927,21 +928,27 @@
     }
 
     async function handleCancelPrepare() {
-      if (state.exportState !== 'preparing' || preparingCancelRequested) return;
+      const isPreparing = state.exportState === 'preparing';
+      const isUploadingMoodle = state.exportState === 'uploading_moodle';
+      if ((!isPreparing && !isUploadingMoodle) || preparingCancelRequested) return;
       preparingCancelRequested = true;
       const cancelBtn = container?.querySelector('#btn-editor-cancel-prepare');
       const stepEl = container?.querySelector('#editor-progress-step');
       if (cancelBtn) cancelBtn.disabled = true;
-      if (stepEl) stepEl.textContent = 'Cancelando empaquetado…';
+      if (stepEl) stepEl.textContent = isUploadingMoodle ? 'Cancelando envío a Moodle…' : 'Cancelando empaquetado…';
       try {
         const res = await getApi()?.cancelGeneration?.();
         if (res?.status === 'ok' && res.cancelled) return;
       } catch {
         // Permite reintentar cancelar si el canal falló.
       }
-      if (state.exportState === 'preparing') {
+      if (state.exportState === 'preparing' || state.exportState === 'uploading_moodle') {
         preparingCancelRequested = false;
-        if (stepEl) stepEl.textContent = 'No se pudo solicitar la cancelación. El empaquetado sigue en curso.';
+        if (stepEl) {
+          stepEl.textContent = isUploadingMoodle
+            ? 'No se pudo solicitar la cancelación. El envío a Moodle sigue en curso.'
+            : 'No se pudo solicitar la cancelación. El empaquetado sigue en curso.';
+        }
         if (cancelBtn) {
           cancelBtn.disabled = false;
           focusControl(cancelBtn);
@@ -951,7 +958,7 @@
 
     async function handleSaveFile() {
       if (!state.preparedPackage || !state.activity) return;
-      if (state.exportState === 'preparing' || state.exportState === 'saving_file') return;
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file' || state.exportState === 'uploading_moodle') return;
       if (state.preparedPackage.revision !== state.activity.revision) {
         invalidatePreparedReview();
         state.exportTone = 'error';
@@ -1078,6 +1085,462 @@
         state.exportMessage = 'No se pudo guardar el archivo. Inténtalo nuevamente.';
         syncIncremental();
         focusControl('#btn-editor-save-file');
+      }
+    }
+
+    function openMoodleExportModal({ targets, defaultTitle, currentCourseName = '' }) {
+      return new Promise(resolve => {
+        const modal = typeof document !== 'undefined' ? document.getElementById('modal-moodle-export') : null;
+        if (!modal) {
+          resolve(null);
+          return;
+        }
+        const courses = Array.isArray(targets?.courses) ? targets.courses : [];
+        const hasEditableCourses = courses.length > 0;
+        const escape = typeof root?.uiEscapeHtml === 'function'
+          ? root.uiEscapeHtml
+          : (value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])));
+
+        // Intentar preseleccionar el curso cuyo nombre o código coincida con el ramo actual del Generador H5P
+        const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+        const needle = norm(currentCourseName);
+        let initialCourse = courses[0] || null;
+        if (needle && courses.length > 1) {
+          const matched = courses.find(c => {
+            const hay = `${norm(c.fullname)} ${norm(c.shortname)}`;
+            return hay.includes(needle) || needle.includes(norm(c.shortname));
+          });
+          if (matched) initialCourse = matched;
+        }
+
+        const renderSectionOptions = course => {
+          const secs = Array.isArray(course?.sections) ? course.sections : [];
+          if (secs.length === 0) return '<option value="0">General</option>';
+          const preferred = secs.find(s => s.sectionNum >= 1) || secs[0];
+          return secs.map(s => {
+            const hiddenTag = s.visible ? '' : ' (oculta)';
+            const selected = s.sectionNum === preferred.sectionNum ? ' selected' : '';
+            return `<option value="${s.sectionNum}"${selected}>${escape(s.name)}${hiddenTag}</option>`;
+          }).join('');
+        };
+
+        const initialDestination = hasEditableCourses ? 'course_section' : 'private_files';
+        const siteLabel = targets?.siteName ? ` en ${targets.siteName}` : '';
+
+        modal.innerHTML = `
+          <div class="modal-dialog-content settings-dialog-box moodle-export-dialog" role="dialog" aria-modal="true" aria-labelledby="moodle-export-title">
+            <header class="modal-dialog-header">
+              <div class="modal-dialog-title-wrap">
+                <h3 class="modal-dialog-title" id="moodle-export-title">Enviar actividad H5P a Moodle</h3>
+              </div>
+              <button type="button" class="btn-icon btn-close-dialog" id="btn-close-moodle-export" aria-label="Cerrar ventana">
+                <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            </header>
+
+            <form id="form-moodle-export" class="moodle-export-form">
+              <div class="settings-dialog-body moodle-export-body">
+                <p class="moodle-export-subtitle">Elige dónde quieres enviar la actividad preparada${escape(siteLabel)}.</p>
+
+                <fieldset class="moodle-dest-fieldset">
+                  <legend class="sr-only">Destino en Moodle</legend>
+                  <div class="moodle-dest-grid">
+                    <label class="moodle-dest-card${initialDestination === 'course_section' ? ' is-selected' : ''}${hasEditableCourses ? '' : ' is-disabled'}">
+                      <input
+                        type="radio"
+                        name="moodle-dest"
+                        value="course_section"
+                        ${initialDestination === 'course_section' ? 'checked' : ''}
+                        ${hasEditableCourses ? '' : 'disabled'}
+                      />
+                      <span class="moodle-dest-card-body">
+                        <strong>Publicar en una unidad de un ramo</strong>
+                        <span>${hasEditableCourses ? 'Crea la actividad H5P lista dentro de la sección elegida.' : 'Tu cuenta no tiene ramos con permisos de edición en este Moodle.'}</span>
+                      </span>
+                    </label>
+                    <label class="moodle-dest-card${initialDestination === 'private_files' ? ' is-selected' : ''}">
+                      <input
+                        type="radio"
+                        name="moodle-dest"
+                        value="private_files"
+                        ${initialDestination === 'private_files' ? 'checked' : ''}
+                      />
+                      <span class="moodle-dest-card-body">
+                        <strong>Guardar en mis Archivos privados</strong>
+                        <span>Sube el archivo .h5p a tu carpeta privada sin publicarlo aún.</span>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+
+                <div id="moodle-course-fields" class="moodle-export-fields${initialDestination === 'course_section' ? '' : ' hidden'}">
+                  <div class="moodle-export-row-2">
+                    <div class="form-group">
+                      <label for="moodle-export-course" class="form-label">Ramo en Moodle</label>
+                      <select id="moodle-export-course" class="form-control">
+                        ${courses.map(c => `<option value="${c.id}"${initialCourse && c.id === initialCourse.id ? ' selected' : ''}>${escape(c.fullname)}</option>`).join('')}
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="moodle-export-section" class="form-label">Unidad / Sección</label>
+                      <select id="moodle-export-section" class="form-control">
+                        ${renderSectionOptions(initialCourse)}
+                      </select>
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label for="moodle-export-activity-name" class="form-label">Título de la actividad en Moodle</label>
+                    <input
+                      type="text"
+                      id="moodle-export-activity-name"
+                      class="form-control"
+                      maxlength="255"
+                      value="${escape(defaultTitle)}"
+                      placeholder="Nombre visible en la unidad del curso"
+                      required
+                    />
+                  </div>
+                  <label class="moodle-export-checkbox">
+                    <input type="checkbox" id="moodle-export-visible" checked />
+                    <span>Visible de inmediato para estudiantes (desmárcalo para dejarla oculta como borrador)</span>
+                  </label>
+                </div>
+
+                <p id="moodle-export-validation" class="api-key-verification api-key-verification-error" role="alert" aria-live="assertive"></p>
+              </div>
+
+              <footer class="modal-dialog-footer moodle-export-footer">
+                <button type="button" class="btn-secondary" id="btn-cancel-moodle-export">Cancelar</button>
+                <button type="submit" class="btn-primary" id="btn-confirm-moodle-export">
+                  ${initialDestination === 'course_section' ? 'Publicar en Moodle' : 'Enviar a Archivos privados'}
+                </button>
+              </footer>
+            </form>
+          </div>
+        `;
+
+        let settled = false;
+        const finish = result => {
+          if (settled) return;
+          settled = true;
+          const dlg = getDialog();
+          if (dlg && typeof dlg.close === 'function') {
+            dlg.close(modal);
+          } else {
+            modal.classList.add('hidden');
+            modal.setAttribute('aria-hidden', 'true');
+          }
+          resolve(result);
+        };
+
+        const dlg = getDialog();
+        if (dlg && typeof dlg.open === 'function') {
+          dlg.open(modal, {
+            focus: initialDestination === 'course_section' ? '#moodle-export-course' : '#btn-confirm-moodle-export',
+            onEscape: () => finish(null),
+            onClose: () => {
+              if (!settled) {
+                settled = true;
+                resolve(null);
+              }
+            }
+          });
+        } else {
+          modal.classList.remove('hidden');
+          modal.setAttribute('aria-hidden', 'false');
+        }
+
+        const courseSelect = modal.querySelector('#moodle-export-course');
+        const sectionSelect = modal.querySelector('#moodle-export-section');
+        const nameInput = modal.querySelector('#moodle-export-activity-name');
+        const visibleCheckbox = modal.querySelector('#moodle-export-visible');
+        const courseFields = modal.querySelector('#moodle-course-fields');
+        const submitBtn = modal.querySelector('#btn-confirm-moodle-export');
+        const validationEl = modal.querySelector('#moodle-export-validation');
+
+        const syncDestUI = () => {
+          const chosen = modal.querySelector('input[name="moodle-dest"]:checked')?.value || 'private_files';
+          const isCourse = chosen === 'course_section';
+          modal.querySelectorAll('.moodle-dest-card').forEach(card => {
+            const radio = card.querySelector('input[type="radio"]');
+            card.classList.toggle('is-selected', Boolean(radio?.checked));
+          });
+          if (courseFields) courseFields.classList.toggle('hidden', !isCourse);
+          if (nameInput) nameInput.required = isCourse;
+          if (submitBtn) submitBtn.textContent = isCourse ? 'Publicar en Moodle' : 'Enviar a Archivos privados';
+          if (validationEl) validationEl.textContent = '';
+        };
+
+        modal.querySelectorAll('input[name="moodle-dest"]').forEach(radio => {
+          radio.addEventListener('change', syncDestUI);
+        });
+
+        courseSelect?.addEventListener('change', () => {
+          const selectedId = Number(courseSelect.value);
+          const courseObj = courses.find(c => c.id === selectedId);
+          if (sectionSelect) sectionSelect.innerHTML = renderSectionOptions(courseObj);
+        });
+
+        modal.querySelector('#btn-close-moodle-export')?.addEventListener('click', () => finish(null));
+        modal.querySelector('#btn-cancel-moodle-export')?.addEventListener('click', () => finish(null));
+
+        modal.querySelector('#form-moodle-export')?.addEventListener('submit', event => {
+          event.preventDefault();
+          const chosen = modal.querySelector('input[name="moodle-dest"]:checked')?.value || 'private_files';
+          if (chosen === 'private_files') {
+            finish({ destination: 'private_files' });
+            return;
+          }
+          const courseId = Number(courseSelect?.value);
+          const sectionNum = Number(sectionSelect?.value);
+          const activityName = (nameInput?.value || '').trim();
+          if (!Number.isSafeInteger(courseId) || courseId <= 0 || !Number.isSafeInteger(sectionNum) || sectionNum < 0) {
+            if (validationEl) validationEl.textContent = 'Selecciona un ramo y una unidad válidos en Moodle.';
+            return;
+          }
+          if (!activityName) {
+            if (validationEl) validationEl.textContent = 'Ingresa un título visible para la actividad en Moodle.';
+            nameInput?.focus();
+            return;
+          }
+          const courseObj = courses.find(c => c.id === courseId);
+          const sectionObj = (courseObj?.sections || []).find(s => s.sectionNum === sectionNum);
+          finish({
+            destination: 'course_section',
+            courseId,
+            sectionNum,
+            activityName,
+            visible: Boolean(visibleCheckbox?.checked),
+            courseName: courseObj?.fullname || `Curso #${courseId}`,
+            sectionName: sectionObj?.name || `Sección ${sectionNum}`
+          });
+        });
+      });
+    }
+
+    async function handleExportMoodle() {
+      if (!state.preparedPackage || !state.activity) return;
+      if (state.exportState === 'preparing' || state.exportState === 'saving_file' || state.exportState === 'uploading_moodle') return;
+      if (state.preparedPackage.revision !== state.activity.revision) {
+        invalidatePreparedReview();
+        state.exportTone = 'error';
+        state.exportMessage = 'Hubo cambios después de preparar el archivo. Confirma la revisión nuevamente antes de enviar a Moodle.';
+        syncIncremental();
+        focusControl('#btn-editor-confirm-prepare');
+        return;
+      }
+
+      const bridge = getApi();
+      if (!bridge?.exportH5PToMoodle) return;
+
+      const token = contextToken;
+      const isCurrent = () => token === contextToken;
+
+      // Flujo Just-in-Time si Moodle aún no está configurado
+      if (root?.configManager?.isMoodleConfigured && !root.configManager.isMoodleConfigured()) {
+        if (typeof root.configManager.openMoodleConfig === 'function') {
+          root.configManager.openMoodleConfig(() => {
+            if (isCurrent()) void handleExportMoodle();
+          }, isCurrent);
+          return;
+        }
+      }
+
+      let exportChoice = { destination: 'private_files' };
+
+      // Detección progresiva: si el Moodle soporta publicación directa (local_h5pgenerator),
+      // permitir elegir Ramo -> Unidad/Sección o Archivos privados.
+      if (typeof bridge.getMoodlePublishTargets === 'function') {
+        state.exportState = 'uploading_moodle';
+        state.exportTone = 'progress';
+        state.exportMessage = 'Consultando cursos y unidades disponibles en Moodle…';
+        preparingCancelRequested = false;
+        syncIncremental();
+
+        let targets;
+        try {
+          targets = await bridge.getMoodlePublishTargets();
+        } catch {
+          targets = null;
+        }
+        if (!isCurrent()) return;
+
+        if (targets && targets.status !== 'ok') {
+          if (targets.code === 'MOODLE_NOT_CONFIGURED' && typeof root?.configManager?.openMoodleConfig === 'function') {
+            state.exportState = 'ready';
+            state.exportTone = 'info';
+            state.exportMessage = targets.message || 'Configura la conexión con Moodle antes de enviar.';
+            syncIncremental();
+            root.configManager.openMoodleConfig(() => {
+              if (isCurrent()) void handleExportMoodle();
+            }, isCurrent);
+            return;
+          }
+          state.exportState = 'ready';
+          state.exportTone = 'error';
+          state.exportMessage = targets.message || 'No se pudo consultar el servidor Moodle. Inténtalo nuevamente.';
+          syncIncremental();
+          focusControl('#btn-editor-export-moodle');
+          return;
+        }
+
+        if (targets?.status === 'ok' && targets.supportsDirectPublish) {
+          state.exportState = 'ready';
+          state.exportTone = 'info';
+          state.exportMessage = '';
+          syncIncremental();
+
+          let currentCourseName = '';
+          if (state.courseId && state.courseId !== 'unassigned' && typeof bridge.getCourses === 'function') {
+            try {
+              const localCourses = await bridge.getCourses();
+              const matched = Array.isArray(localCourses) ? localCourses.find(c => c.id === state.courseId) : null;
+              if (matched) currentCourseName = `${matched.code || ''} ${matched.name || ''}`.trim();
+            } catch {
+              // Opcional: solo mejora la preselección.
+            }
+          }
+          if (!isCurrent()) return;
+
+          const modalChoice = await openMoodleExportModal({
+            targets,
+            defaultTitle: state.activity.title || sanitizeSuggestedFileName(state.activity.title, state.activity.activityType),
+            currentCourseName
+          });
+          if (!isCurrent()) return;
+          if (!modalChoice) {
+            focusControl('#btn-editor-export-moodle');
+            return;
+          }
+          exportChoice = modalChoice;
+        }
+      }
+
+      const isCourseSection = exportChoice.destination === 'course_section';
+      state.exportState = 'uploading_moodle';
+      state.exportTone = 'progress';
+      state.exportMessage = isCourseSection
+        ? `Publicando actividad H5P en «${exportChoice.courseName} · ${exportChoice.sectionName}»…`
+        : 'Enviando archivo H5P a tus Archivos privados de Moodle…';
+      preparingCancelRequested = false;
+      syncIncremental();
+
+      try {
+        const suggestedName = sanitizeSuggestedFileName(state.activity.title, state.activity.activityType);
+        const payload = isCourseSection
+          ? {
+            packageId: state.preparedPackage.packageId,
+            suggestedName,
+            destination: 'course_section',
+            courseId: exportChoice.courseId,
+            sectionNum: exportChoice.sectionNum,
+            activityName: exportChoice.activityName,
+            visible: exportChoice.visible !== false
+          }
+          : {
+            packageId: state.preparedPackage.packageId,
+            suggestedName,
+            destination: 'private_files'
+          };
+
+        const result = await bridge.exportH5PToMoodle(payload);
+        if (!isCurrent()) {
+          if (result?.status === 'ok') {
+            const toastText = result.mode === 'course_section'
+              ? `Actividad «${result.activityName || exportChoice.activityName}» publicada en Moodle.`
+              : `Archivo «${result.fileName || suggestedName}» enviado a tus Archivos privados de Moodle.`;
+            notifyToast(toastText, 'success');
+          }
+          return;
+        }
+
+        if (result?.status !== 'ok') {
+          if (result?.code === 'MOODLE_NOT_CONFIGURED' && typeof root?.configManager?.openMoodleConfig === 'function') {
+            state.exportState = 'ready';
+            state.exportTone = 'info';
+            state.exportMessage = result.message || 'Configura la conexión con Moodle antes de enviar.';
+            syncIncremental();
+            root.configManager.openMoodleConfig(() => {
+              if (isCurrent()) void handleExportMoodle();
+            }, isCurrent);
+            return;
+          }
+          if (result?.code === 'REVISION_CONFLICT' || result?.code === 'NOT_FOUND') {
+            state.preparedPackage = null;
+            state.lastMoodleExport = null;
+            state.exportState = 'idle';
+            state.exportTone = 'error';
+            state.exportMessage = result.message || 'La revisión cambió. Confirma y prepara el archivo nuevamente.';
+            syncIncremental();
+            focusControl('#btn-editor-confirm-prepare');
+            return;
+          }
+          state.exportState = 'ready';
+          state.exportTone = result?.code === 'MOODLE_CANCELLED' ? 'info' : 'error';
+          state.exportMessage = result?.message || 'No se pudo enviar el archivo a Moodle. Inténtalo nuevamente.';
+          syncIncremental();
+          focusControl('#btn-editor-export-moodle');
+          return;
+        }
+
+        if (result.mode === 'course_section') {
+          const titleLabel = result.activityName || exportChoice.activityName || suggestedName;
+          const visibilityLabel = result.visible === false ? 'oculta para estudiantes' : 'visible para estudiantes';
+          state.lastMoodleExport = {
+            mode: 'course_section',
+            fileName: result.fileName || suggestedName,
+            baseUrl: result.baseUrl || '',
+            siteName: result.siteName || '',
+            activityName: titleLabel,
+            courseName: exportChoice.courseName || '',
+            sectionName: exportChoice.sectionName || '',
+            activityUrl: result.activityUrl || '',
+            courseUrl: result.courseUrl || ''
+          };
+          state.exportState = 'ready';
+          state.exportTone = 'success';
+          state.exportMessage = `Actividad «${titleLabel}» publicada en «${exportChoice.courseName} · ${exportChoice.sectionName}» (${visibilityLabel}). Puedes abrirla en Moodle o guardar también una copia local.`;
+          syncIncremental();
+          focusControl(state.lastMoodleExport.activityUrl ? '#btn-editor-open-moodle' : '#btn-editor-save-file');
+        } else {
+          const fileLabel = result.fileName ? `«${result.fileName}»` : 'el archivo H5P';
+          const siteLabel = result.siteName ? ` en ${result.siteName}` : ' en Moodle';
+          state.lastMoodleExport = {
+            mode: 'private_files',
+            fileName: result.fileName || suggestedName,
+            baseUrl: result.baseUrl || '',
+            privateFilesUrl: result.privateFilesUrl || '',
+            siteName: result.siteName || ''
+          };
+          state.exportState = 'ready';
+          state.exportTone = 'success';
+          state.exportMessage = `Archivo ${fileLabel} enviado a tus Archivos privados${siteLabel}. También puedes guardar una copia local en disco.`;
+          syncIncremental();
+          focusControl(state.lastMoodleExport.privateFilesUrl ? '#btn-editor-open-moodle' : '#btn-editor-save-file');
+        }
+      } catch {
+        if (!isCurrent()) return;
+        state.exportState = 'ready';
+        state.exportTone = 'error';
+        state.exportMessage = 'No se pudo enviar el archivo a Moodle. Inténtalo nuevamente.';
+        syncIncremental();
+        focusControl('#btn-editor-export-moodle');
+      } finally {
+        preparingCancelRequested = false;
+      }
+    }
+
+    async function handleOpenMoodleFiles() {
+      const url = state.lastMoodleExport?.activityUrl || state.lastMoodleExport?.privateFilesUrl;
+      const bridge = getApi();
+      if (!url || !bridge?.openExternalUrl) return;
+      try {
+        await bridge.openExternalUrl(url);
+      } catch {
+        notifyToast('No se pudo abrir Moodle en el navegador.', 'error');
       }
     }
 
@@ -1425,6 +1888,12 @@
           case 'save-file':
             void handleSaveFile();
             break;
+          case 'export-moodle':
+            void handleExportMoodle();
+            break;
+          case 'open-moodle-files':
+            void handleOpenMoodleFiles();
+            break;
           case 'reveal-file':
             void handleRevealFile();
             break;
@@ -1480,7 +1949,7 @@
       const deferServerClose = state.exportState === 'saving_file';
       const toRelease = [...(state.ephemeralDocs || [])];
       state.ephemeralDocs = [];
-      if (state.exportState === 'preparing') {
+      if (state.exportState === 'preparing' || state.exportState === 'uploading_moodle') {
         try { await getApi()?.cancelGeneration?.(); } catch {}
       }
       if (flushFirst && autosave && closingSessionId && (autosave.hasPending() || autosave.isSaving())) {

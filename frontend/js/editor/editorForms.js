@@ -1017,7 +1017,7 @@
     const issues = state.issues || [];
     const titleIssue = State.getFieldIssue(issues, { field: 'title' });
     const limits = state.limits || State.DEFAULT_LIMITS;
-    const locked = state.exportState === 'preparing' || state.exportState === 'saving_file';
+    const locked = state.exportState === 'preparing' || state.exportState === 'saving_file' || state.exportState === 'uploading_moodle';
     const isExported = state.exportState === 'exported' && !state.sessionId;
     const fieldsLocked = locked || isExported;
     const saveBadge = formatSaveBadge(state);
@@ -1080,16 +1080,26 @@
 
     const canConfirm = !fieldsLocked && issues.length === 0 && state.saveState !== 'error';
     const showSaveFile = approved && !isExported && state.exportState !== 'preparing';
+    const showExportMoodle = showSaveFile;
+    const openMoodleUrl = state.lastMoodleExport?.activityUrl || state.lastMoodleExport?.privateFilesUrl || '';
+    const showOpenMoodle = Boolean(openMoodleUrl);
+    const openMoodleLabel = state.lastMoodleExport?.mode === 'course_section'
+      ? 'Abrir actividad en Moodle ↗'
+      : 'Abrir Archivos privados ↗';
     const showReveal = Boolean(state.lastExportedProject?.projectId);
     const showCreateAnother = isExported || state.exportState === 'exported_warning';
     const isPreparing = state.exportState === 'preparing';
     const isSavingFile = state.exportState === 'saving_file';
-    const showProgress = isPreparing || isSavingFile;
+    const isUploadingMoodle = state.exportState === 'uploading_moodle';
+    const canCancelProgress = isPreparing || isUploadingMoodle;
+    const showProgress = isPreparing || isSavingFile || isUploadingMoodle;
     const progressText = isPreparing
       ? (state.exportMessage || 'Revisión confirmada. Empaquetando actividad H5P…')
-      : isSavingFile
-        ? (state.exportMessage || 'Elige dónde guardar el archivo H5P…')
-        : '';
+      : isUploadingMoodle
+        ? (state.exportMessage || 'Enviando archivo H5P a tus Archivos privados de Moodle…')
+        : isSavingFile
+          ? (state.exportMessage || 'Elige dónde guardar el archivo H5P…')
+          : '';
     const showStatusMessage = !showProgress && Boolean(state.exportMessage);
     const prepareLabel = state.exportState === 'error'
       ? 'Reintentar empaquetado'
@@ -1165,7 +1175,7 @@
         <div id="editor-progress-banner" class="generation-progress-banner${showProgress ? '' : ' hidden'}" role="status" aria-live="polite" aria-atomic="true" aria-hidden="${showProgress ? 'false' : 'true'}">
           <span class="generation-spinner" aria-hidden="true"></span>
           <span id="editor-progress-step">${escapeHtml(progressText)}</span>
-          <button type="button" class="btn-secondary btn-cancel-generation${isPreparing ? '' : ' hidden'}" id="btn-editor-cancel-prepare" data-action="cancel-prepare" ${isPreparing ? '' : 'disabled'}>Cancelar</button>
+          <button type="button" class="btn-secondary btn-cancel-generation${canCancelProgress ? '' : ' hidden'}" id="btn-editor-cancel-prepare" data-action="cancel-prepare" ${canCancelProgress ? '' : 'disabled'}>Cancelar</button>
         </div>
 
         <p
@@ -1184,11 +1194,17 @@
             </button>
           </div>
           <div class="editor-footer-right">
+            <button type="button" class="btn-secondary${showOpenMoodle ? '' : ' hidden'}" id="btn-editor-open-moodle" data-action="open-moodle-files" ${locked ? 'disabled' : ''}>
+              ${escapeHtml(openMoodleLabel)}
+            </button>
             <button type="button" class="btn-secondary${showReveal ? '' : ' hidden'}" id="btn-editor-reveal-file" data-action="reveal-file" ${locked ? 'disabled' : ''}>
               Ver en carpeta
             </button>
             <button type="button" class="${isExported ? 'btn-primary' : 'btn-secondary'}${showCreateAnother ? '' : ' hidden'}" id="btn-editor-create-another" data-action="create-another" ${locked ? 'disabled' : ''}>
               Crear otra actividad
+            </button>
+            <button type="button" class="btn-secondary${showExportMoodle ? '' : ' hidden'}" id="btn-editor-export-moodle" data-action="export-moodle" ${locked ? 'disabled' : ''}>
+              Enviar a Moodle
             </button>
             <button type="button" class="btn-secondary${showSaveFile ? '' : ' hidden'}" id="btn-editor-save-file" data-action="save-file" ${locked ? 'disabled' : ''}>
               Guardar archivo H5P
@@ -1418,7 +1434,7 @@
     const item = State.getActiveItem(state);
     const issues = state.issues || [];
     const limits = state.limits || State.DEFAULT_LIMITS;
-    const locked = state.exportState === 'preparing' || state.exportState === 'saving_file';
+    const locked = state.exportState === 'preparing' || state.exportState === 'saving_file' || state.exportState === 'uploading_moodle';
     const isFem = FEMININE_UNITS.has(adapter.unitSingular);
 
     const card = container.querySelector('#editor-panel-card');
@@ -1576,18 +1592,22 @@
     const cancelBtn = container.querySelector('#btn-editor-cancel-prepare');
     const isPreparing = state.exportState === 'preparing';
     const isSavingFile = state.exportState === 'saving_file';
-    const showProgress = isPreparing || isSavingFile;
+    const isUploadingMoodle = state.exportState === 'uploading_moodle';
+    const canCancelProgress = isPreparing || isUploadingMoodle;
+    const showProgress = isPreparing || isSavingFile || isUploadingMoodle;
     if (progressBanner && progressStep) {
       progressBanner.classList.toggle('hidden', !showProgress);
       progressBanner.setAttribute('aria-hidden', String(!showProgress));
       progressStep.textContent = isPreparing
         ? (state.exportMessage || 'Revisión confirmada. Empaquetando actividad H5P…')
-        : isSavingFile
-          ? (state.exportMessage || 'Elige dónde guardar el archivo H5P…')
-          : '';
+        : isUploadingMoodle
+          ? (state.exportMessage || 'Enviando archivo H5P a tus Archivos privados de Moodle…')
+          : isSavingFile
+            ? (state.exportMessage || 'Elige dónde guardar el archivo H5P…')
+            : '';
       if (cancelBtn) {
-        cancelBtn.classList.toggle('hidden', !isPreparing);
-        cancelBtn.disabled = !isPreparing;
+        cancelBtn.classList.toggle('hidden', !canCancelProgress);
+        cancelBtn.disabled = !canCancelProgress;
       }
     }
 
@@ -1615,6 +1635,8 @@
     const showCreateAnother = isExported || state.exportState === 'exported_warning';
     const confirmBtn = container.querySelector('#btn-editor-confirm-prepare');
     const saveFileBtn = container.querySelector('#btn-editor-save-file');
+    const exportMoodleBtn = container.querySelector('#btn-editor-export-moodle');
+    const openMoodleBtn = container.querySelector('#btn-editor-open-moodle');
     const revealBtn = container.querySelector('#btn-editor-reveal-file');
     const createAnotherBtn = container.querySelector('#btn-editor-create-another');
     const backBtn = container.querySelector('#btn-editor-back-config');
@@ -1628,8 +1650,21 @@
           ? 'Volver a preparar H5P'
           : 'Confirmar revisión y preparar H5P';
     }
+    const showSave = approved && !isExported && state.exportState !== 'preparing';
+    if (exportMoodleBtn) {
+      exportMoodleBtn.classList.toggle('hidden', !showSave);
+      exportMoodleBtn.disabled = locked;
+      exportMoodleBtn.textContent = isUploadingMoodle ? 'Enviando a Moodle…' : 'Enviar a Moodle';
+    }
+    if (openMoodleBtn) {
+      const targetMoodleUrl = state.lastMoodleExport?.activityUrl || state.lastMoodleExport?.privateFilesUrl || '';
+      openMoodleBtn.classList.toggle('hidden', !targetMoodleUrl);
+      openMoodleBtn.textContent = state.lastMoodleExport?.mode === 'course_section'
+        ? 'Abrir actividad en Moodle ↗'
+        : 'Abrir Archivos privados ↗';
+      openMoodleBtn.disabled = locked;
+    }
     if (saveFileBtn) {
-      const showSave = approved && !isExported && state.exportState !== 'preparing';
       saveFileBtn.classList.toggle('hidden', !showSave);
       saveFileBtn.disabled = locked;
       saveFileBtn.textContent = state.exportState === 'saving_file' ? 'Guardando…' : 'Guardar archivo H5P';

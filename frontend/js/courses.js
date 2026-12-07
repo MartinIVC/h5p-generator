@@ -1449,7 +1449,7 @@
             ${course.description ? `<p class="course-detail-desc">${escapeHTML(course.description)}</p>` : ''}
           </div>
 
-          <!-- Acciones principales requeridas: Crear y Abrir proyectos -->
+          <!-- Acción principal: crear nuevo proyecto -->
           ${!isUnassigned ? `<div class="course-detail-main-actions">
             <button type="button" class="btn-primary btn-action-large" id="btn-course-create-project">
               <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
@@ -1457,16 +1457,6 @@
                 <line x1="5" y1="12" x2="19" y2="12"></line>
               </svg>
               <span>Crear Proyecto</span>
-            </button>
-
-            <button type="button" class="btn-secondary btn-action-large" id="btn-course-open-project" title="Abrir y editar proyectos existentes con Lumi">
-              <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                <polyline points="15 3 21 3 21 9"></polyline>
-                <line x1="10" y1="14" x2="21" y2="3"></line>
-              </svg>
-              <span>Abrir Proyectos</span>
-              <span class="badge-lumi-tag">Lumi</span>
             </button>
           </div>` : '<p class="unassigned-detail-note">Asigna cada proyecto a un ramo activo para mantener tu biblioteca organizada.</p>'}
         </header>
@@ -1667,13 +1657,6 @@
     const btnCreateProj = document.getElementById('btn-course-create-project');
     if (btnCreateProj) btnCreateProj.addEventListener('click', handleCreateProject);
 
-
-    // Acción Abrir Proyecto (Lumi)
-    const btnOpenProj = document.getElementById('btn-course-open-project');
-    if (btnOpenProj) {
-      btnOpenProj.addEventListener('click', () => openLumiInfoModal());
-    }
-
     // Buscador de proyectos (actualización incremental sin destruir el <input> para preservar IME)
     const searchProjInput = document.getElementById('search-projects-input');
     if (searchProjInput) {
@@ -1687,7 +1670,7 @@
   }
 
   // =========================================================================
-  // MODALES (CREAR/EDITAR RAMO, CONFIRMACIÓN, LUMI)
+  // MODALES (CREAR/EDITAR RAMO, CONFIRMACIÓN)
   // =========================================================================
 
   /**
@@ -2208,55 +2191,6 @@
         }
       });
     }
-  }
-
-  /**
-   * Modal informativo sobre la integración futura con Lumi
-   */
-  function openLumiInfoModal() {
-    const modal = document.getElementById('modal-confirm-dialog');
-    if (!modal) return;
-
-    modal.innerHTML = `
-      <div class="modal-dialog-content lumi-dialog-box">
-        <header class="modal-dialog-header">
-          <div class="modal-dialog-title-wrap">
-            <svg class="icon-svg" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
-            </svg>
-            <h3 class="modal-dialog-title">Integración con Lumi</h3>
-          </div>
-          <button type="button" class="btn-icon btn-close-dialog" id="btn-close-lumi-modal" aria-label="Cerrar">
-            <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-              <line x1="6" y1="6" x2="18" y2="18"></line>
-            </svg>
-          </button>
-        </header>
-
-        <div class="lumi-dialog-body">
-          <div class="lumi-badge-hero">Próximamente</div>
-          <p>
-            La funcionalidad <strong>Abrir Proyecto</strong> permitirá editar e interactuar de forma nativa con los paquetes <code>.h5p</code> directamente a través de la herramienta de escritorio <strong>Lumi</strong>.
-          </p>
-          <p class="lumi-subtext">
-            Por el momento, puedes hacer clic en el botón <strong>"Ver en carpeta"</strong> de cualquiera de tus actividades para abrir la ubicación física del archivo en tu computadora e importarlo manualmente a Moodle, Canvas o Lumi.
-          </p>
-        </div>
-
-        <footer class="modal-dialog-footer">
-          <button type="button" class="btn-primary" id="btn-close-lumi-btn">Entendido</button>
-        </footer>
-      </div>
-    `;
-
-    window.uiDialog?.open(modal, { focus: '#btn-close-lumi-btn' });
-
-    const closeModal = () => window.uiDialog?.close(modal) || modal.classList.add('hidden');
-    const btnClose = document.getElementById('btn-close-lumi-modal');
-    if (btnClose) btnClose.addEventListener('click', closeModal);
-    const btnOk = document.getElementById('btn-close-lumi-btn');
-    if (btnOk) btnOk.addEventListener('click', closeModal);
   }
 
   // =========================================================================

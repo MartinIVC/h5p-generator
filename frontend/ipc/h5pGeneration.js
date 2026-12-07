@@ -8,6 +8,7 @@ const { generateQuestionsFromChunk, regenerateSingleActivityItem, MAX_SOURCE_CHA
 const { normalizeSpanishWord } = require('../../backend/activityValidation');
 const { ACTIVITY_SPECS, resolveActivityType, isValidActivityCount } = require('../../backend/prompts');
 const { writeH5PFile } = require('../../backend/h5pPacker');
+const { uploadH5PToMoodlePrivateFiles, publishH5PToMoodleCourse, MOODLE_ERROR_MESSAGES } = require('../../backend/moodleClient');
 const { buildReadOnlyTraceability } = require('../../backend/evidence');
 const { RAG_LIMITS, computeTotalRawChars, selectContextForGeneration } = require('../../backend/rag/contextSelector');
 const { EDITABLE_ACTIVITY_TYPES, getFormatAdapter } = require('../../backend/editor/formatAdapters');
@@ -49,7 +50,9 @@ const messages = {
   EDITORIAL_TOO_LARGE: 'El contenido de la actividad supera el tamaño máximo permitido.',
   ITEM_NOT_FOUND: 'El elemento que intentas regenerar ya no existe.',
   PROPOSAL_NOT_FOUND: 'La propuesta de regeneración ya no está vigente. Solicita una nueva si lo necesitas.',
-  OTHER_ITEMS_INVALID: 'Corrige primero las palabras inválidas de los otros elementos del crucigrama antes de regenerar este elemento.'
+  OTHER_ITEMS_INVALID: 'Corrige primero las palabras inválidas de los otros elementos del crucigrama antes de regenerar este elemento.',
+  ...MOODLE_ERROR_MESSAGES,
+  SECURE_STORAGE_UNAVAILABLE: 'No se pudo acceder al almacenamiento seguro de claves en este equipo.'
 };
 const fail = code => ({ status: 'error', code, message: messages[code] });
 
@@ -77,10 +80,12 @@ const NATIVE_NOTIFICATIONS = {
   GENERATION_READY: 'Actividad H5P lista para guardar.',
   EDITABLE_READY: 'Actividad H5P lista para revisar.',
   GENERATION_ERROR: 'No se pudo completar la generación H5P.',
-  SAVE_COMPLETE: 'Archivo H5P guardado.'
+  SAVE_COMPLETE: 'Archivo H5P guardado.',
+  MOODLE_EXPORT_COMPLETE: 'Actividad H5P enviada a tus Archivos privados de Moodle.',
+  MOODLE_PUBLISH_COMPLETE: 'Actividad H5P publicada en tu curso de Moodle.'
 };
 
-function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, generate = generateQuestionsFromChunk, regenerateSingleItem = regenerateSingleActivityItem, WorkerClass = Worker, RagWorkerClass = Worker, ragOptions = null, fileSystem = fs, notify = () => {}, editor = null }) {
+function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, generate = generateQuestionsFromChunk, regenerateSingleItem = regenerateSingleActivityItem, uploadToMoodle = uploadH5PToMoodlePrivateFiles, publishToMoodleCourse = publishH5PToMoodleCourse, WorkerClass = Worker, RagWorkerClass = Worker, ragOptions = null, fileSystem = fs, notify = () => {}, editor = null }) {
   const sessions = new WeakMap();
   editor?.onSessionInvalidated?.((editorSession, reason) => {
     const winSession = sessions.get(editorSession.sender);
@@ -669,6 +674,99 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       session.busy = false;
     }
   }
+  async function exportToMoodle(request, event) {
+    const sender = event.sender;
+    const session = sessions.get(sender);
+    if (!session || session.closed) return fail('NOT_FOUND');
+    if (session.package?.id !== request.packageId) {
+      return fail(session.stalePackageIds?.has(request.packageId) ? 'REVISION_CONFLICT' : 'NOT_FOUND');
+    }
+    if (session.busy) return fail('BUSY');
+    const pkg = session.package;
+    const currentError = verifyPackageCurrent(pkg, sender, session, request.packageId);
+    if (currentError) return fail(currentError);
+
+    let creds;
+    try {
+      creds = typeof storage?.getMoodleCredentials === 'function' ? storage.getMoodleCredentials() : null;
+    } catch {
+      return fail('SECURE_STORAGE_UNAVAILABLE');
+    }
+    if (!creds || !creds.baseUrl || !creds.token) {
+      return fail('MOODLE_NOT_CONFIGURED');
+    }
+
+    const destination = request.destination === 'course_section' ? 'course_section' : 'private_files';
+
+    session.busy = true;
+    const requestAbort = new AbortController();
+    session.requestAbort = requestAbort;
+    try {
+      const combinedSignal = AbortSignal.any([session.abort.signal, requestAbort.signal]);
+
+      if (destination === 'course_section') {
+        const published = await publishToMoodleCourse({
+          baseUrl: creds.baseUrl,
+          token: creds.token,
+          bytes: pkg.bytes,
+          fileName: request.suggestedName,
+          courseId: request.courseId,
+          sectionNum: request.sectionNum,
+          activityName: request.activityName || request.suggestedName,
+          visible: request.visible !== false,
+          signal: combinedSignal
+        });
+        if (requestAbort.signal.aborted && !session.closed) return fail('MOODLE_CANCELLED');
+        if (session.closed || sender.isDestroyed()) return fail('NOT_FOUND');
+
+        sendNativeNotification(event, NATIVE_NOTIFICATIONS.MOODLE_PUBLISH_COMPLETE);
+        return {
+          status: 'ok',
+          mode: 'course_section',
+          fileName: published.fileName,
+          baseUrl: published.baseUrl,
+          cmid: published.cmid,
+          instanceId: published.instanceId,
+          courseId: published.courseId,
+          sectionNum: published.sectionNum,
+          activityName: published.activityName,
+          visible: published.visible,
+          activityUrl: published.activityUrl,
+          courseUrl: published.courseUrl,
+          siteName: creds.siteName || ''
+        };
+      }
+
+      const uploaded = await uploadToMoodle({
+        baseUrl: creds.baseUrl,
+        token: creds.token,
+        bytes: pkg.bytes,
+        fileName: request.suggestedName,
+        signal: combinedSignal
+      });
+      if (requestAbort.signal.aborted && !session.closed) return fail('MOODLE_CANCELLED');
+      if (session.closed || sender.isDestroyed()) return fail('NOT_FOUND');
+
+      sendNativeNotification(event, NATIVE_NOTIFICATIONS.MOODLE_EXPORT_COMPLETE);
+      return {
+        status: 'ok',
+        mode: 'private_files',
+        fileName: uploaded.fileName,
+        baseUrl: uploaded.baseUrl,
+        privateFilesUrl: uploaded.privateFilesUrl,
+        siteName: creds.siteName || ''
+      };
+    } catch (error) {
+      if (requestAbort.signal.aborted && !session.closed) return fail('MOODLE_CANCELLED');
+      const code = typeof error?.code === 'string' && Object.hasOwn(messages, error.code)
+        ? error.code
+        : 'MOODLE_UPLOAD_FAILED';
+      return fail(code);
+    } finally {
+      if (session.requestAbort === requestAbort) session.requestAbort = null;
+      session.busy = false;
+    }
+  }
   async function resolveRegeneration(request, event) {
     const sender = event.sender;
     const session = sessionFor(sender);
@@ -680,6 +778,6 @@ function createH5PGeneration({ inspection, storage, dialog, BrowserWindow, app, 
       expectedRevision: request.expectedRevision
     });
   }
-  return { generateH5P, prepareReviewed, cancelGeneration, saveH5PFile, regenerateItem, resolveRegeneration };
+  return { generateH5P, prepareReviewed, cancelGeneration, saveH5PFile, exportToMoodle, regenerateItem, resolveRegeneration };
 }
 module.exports = { createH5PGeneration };

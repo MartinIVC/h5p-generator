@@ -49,3 +49,7 @@ data/
 Thumbs.db
 .vscode/
 .idea/
+
+# Entorno local efímero de Moodle para demostraciones
+scripts/moodle-local/moodle-src/
+scripts/moodle-local/.tmp-seed/
