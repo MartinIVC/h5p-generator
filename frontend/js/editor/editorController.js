@@ -912,7 +912,7 @@
         };
         state.exportState = 'ready';
         state.exportTone = 'success';
-        state.exportMessage = 'Revisión confirmada y archivo H5P preparado. Pulsa «Guardar archivo H5P» para elegir dónde guardarlo.';
+        state.exportMessage = 'Revisión confirmada y archivo H5P preparado. Puedes guardarlo en tu equipo o enviarlo directamente a Moodle.';
         syncIncremental();
         focusControl('#btn-editor-save-file');
       } catch {
