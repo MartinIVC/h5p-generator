@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: h5p-moodle-db
+    environment:
+      POSTGRES_DB: moodle
+      POSTGRES_USER: moodle
+      POSTGRES_PASSWORD: moodle_local_pass
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U moodle -d moodle"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  moodle:
+    image: moodlehq/moodle-php-apache:8.3
+    container_name: h5p-moodle-web
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8088:80"
+    volumes:
+      - ./moodle-src:/var/www/html
+      - ../../moodle-plugin/local_h5pgenerator:/var/www/html/local/h5pgenerator:ro
+      - moodledata:/var/www/moodledata
+      - ./99-moodle.ini:/usr/local/etc/php/conf.d/99-moodle.ini:ro
+    environment:
+      PHP_MAX_INPUT_VARS: "5000"
+
+volumes:
+  pgdata:
+  moodledata:
